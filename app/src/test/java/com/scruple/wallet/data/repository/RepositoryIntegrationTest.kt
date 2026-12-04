@@ -1153,4 +1153,149 @@ class RepositoryIntegrationTest {
         assertTrue(stopCount.get() >= 1)
         assertEquals(EmbeddedNodeStatus.STOPPED, embeddedController.state.value.status)
     }
+
+    @Test
+    fun appContainerUnlocksPlaintextWalletBeforeNodeBootAndMinerDistinguishesMissingVsLockedWallet() = runBlocking {
+        val sqisign = DeterministicFakeSqisign()
+        val walletsDir = tempFolder.newFolder("wallets-boot-order-${System.nanoTime()}")
+        val prefsFile = File(tempFolder.root, "settings-boot-order-${System.nanoTime()}.preferences_pb")
+
+        // Pre-populate disk with a plaintext wallet and an active Testnet embedded node profile.
+        val seedStore = FileWalletStore(walletsDir = walletsDir, sqisignBackend = sqisign)
+        val (_, _, info) = seedStore.createWallet(
+            name = "hello",
+            entropy32 = ByteArray(32) { (0x12 + it).toByte() },
+            passphrase = null,
+        )
+
+        val scope1 = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val dataStore1 = PreferenceDataStoreFactory.create(
+            scope = scope1,
+            produceFile = { prefsFile },
+        )
+        val settings1 = SettingsRepository(dataStore1)
+        settings1.setActiveWalletFilename(info.name)
+        settings1.saveNodeProfiles(
+            profiles = listOf(NodeProfile.defaultEmbedded(NetworkType.TESTNET)),
+            activeNodeId = "localhost-testnet",
+        )
+        scope1.coroutineContext[Job]?.cancelAndJoin()
+
+        // Cold boot: verify walletRepository is ALREADY unlocked before EmbeddedNodeBackend.startNode runs!
+        val walletUnlockedBeforeNodeStart = AtomicBoolean(false)
+        lateinit var walletRepoRef: WalletRepository
+
+        val observingBackend = object : EmbeddedNodeBackend {
+            private var running = false
+            override fun isAvailable(): Boolean = true
+            override fun startNode(
+                network: String,
+                dataDir: String,
+                rpcPort: Int,
+                p2pPort: Int,
+                pruneBlocks: Int,
+            ): String {
+                walletUnlockedBeforeNodeStart.set(walletRepoRef.state.value.isUnlocked)
+                running = true
+                return "cafebabe".repeat(8)
+            }
+
+            override fun stopNode() {
+                running = false
+            }
+
+            override fun isRunning(): Boolean = running
+            override fun getActiveNetwork(): String? = if (running) "testnet" else null
+            override fun getRpcPort(): Int = 28332
+            override fun getRpcCookie(): String? = if (running) "cafebabe".repeat(8) else null
+            override fun getLastError(): String? = null
+        }
+
+        val scope2 = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        try {
+            val dataStore2 = PreferenceDataStoreFactory.create(
+                scope = scope2,
+                produceFile = { prefsFile },
+            )
+            val settings2 = SettingsRepository(dataStore2)
+            val embeddedController = EmbeddedNodeController(
+                baseDataDir = tempFolder.newFolder("node-boot-order-${System.nanoTime()}"),
+                backend = observingBackend,
+            )
+            val nodeManager = NodeManager(
+                store = settings2,
+                embeddedNodeController = embeddedController,
+            )
+            val walletStore2 = FileWalletStore(walletsDir = walletsDir, sqisignBackend = sqisign)
+            val walletRepo2 = WalletRepository(
+                walletStore = walletStore2,
+                nodeManager = nodeManager,
+                settingsRepository = settings2,
+                sqisignBackend = sqisign,
+            )
+            walletRepoRef = walletRepo2
+            val minerController = MinerController(hasherFactory = { WinningFakeRandomXHasher() })
+            val minerRepo = MinerRepository(
+                nodeManager = nodeManager,
+                walletRepository = walletRepo2,
+                settingsRepository = settings2,
+                minerController = minerController,
+                appContext = null,
+                useForegroundService = false,
+            )
+            val container = AppContainer(
+                settingsRepository = settings2,
+                nodeManager = nodeManager,
+                walletStore = walletStore2,
+                walletRepository = walletRepo2,
+                minerController = minerController,
+                minerRepository = minerRepo,
+                embeddedNodeController = embeddedController,
+            )
+
+            container.initialize(seedDefaultNodeIfEmpty = true)
+
+            // Plaintext wallet MUST have been unlocked BEFORE slow node boot ran.
+            assertTrue(walletUnlockedBeforeNodeStart.get())
+            assertTrue(walletRepo2.state.value.isUnlocked)
+            assertEquals(Network.TESTNET, walletRepo2.state.value.activeNetwork)
+            assertTrue(walletRepo2.state.value.addresses.all { it.bech32mAddress.startsWith("txsl1p") })
+
+            // Explicit user lock MUST be respected by MinerRepository (shows locked error, not missing).
+            walletRepo2.lockWallet()
+            val lockedErr = minerRepo.startMining(MiningMode.SINGLE_BLOCK).exceptionOrNull()
+            assertNotNull(lockedErr)
+            assertEquals("Wallet is locked — unlock your wallet to mine", lockedErr!!.message)
+
+            // Deleting the only wallet MUST yield the "Create a wallet first" error.
+            walletRepo2.deleteWallet(info.name).getOrThrow()
+            val missingErr = minerRepo.startMining(MiningMode.SINGLE_BLOCK).exceptionOrNull()
+            assertNotNull(missingErr)
+            assertEquals("Create a wallet first to start mining", missingErr!!.message)
+
+            container.close()
+        } finally {
+            scope2.coroutineContext[Job]?.cancelAndJoin()
+        }
+
+        // Also verify uninitialized MinerRepository auto-initializes a plaintext wallet on peekNextPayoutAddress().
+        val freshWalletsDir = tempFolder.newFolder("wallets-lazy-init-${System.nanoTime()}")
+        val freshStore = FileWalletStore(walletsDir = freshWalletsDir, sqisignBackend = sqisign)
+        freshStore.createWallet(name = "plain", entropy32 = ByteArray(32) { 0x42 })
+        val freshContainer = createContainer(walletsDir = freshWalletsDir, sqisignBackend = sqisign)
+        // Intentionally skip freshContainer.initialize() to simulate cold service race.
+        val payout = freshContainer.minerRepository.peekNextPayoutAddress()
+        assertEquals(0, payout.hdIndex)
+        assertTrue(freshContainer.walletRepository.state.value.isUnlocked)
+
+        // And an encrypted wallet on disk produces the locked error rather than missing-wallet error.
+        val encWalletsDir = tempFolder.newFolder("wallets-enc-miner-${System.nanoTime()}")
+        val encStore = FileWalletStore(walletsDir = encWalletsDir, sqisignBackend = sqisign)
+        encStore.createWallet(name = "locked-vault", entropy32 = ByteArray(32) { 0x21 }, passphrase = "secret")
+        val encContainer = createContainer(walletsDir = encWalletsDir, sqisignBackend = sqisign)
+        encContainer.nodeManager.addOrUpdateProfile(NodeProfile.defaultEmbedded(NetworkType.TESTNET), activate = true)
+        val encErr = encContainer.minerRepository.startMining(MiningMode.SINGLE_BLOCK).exceptionOrNull()
+        assertNotNull(encErr)
+        assertEquals("Wallet is locked — unlock your wallet to mine", encErr!!.message)
+    }
 }

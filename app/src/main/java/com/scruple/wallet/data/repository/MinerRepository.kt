@@ -75,8 +75,10 @@ class MinerRepository(
         )
     }
 
-    override suspend fun peekNextPayoutAddress(): PayoutAddress =
-        walletRepository.peekUnusedMiningPayoutAddress().getOrThrow()
+    override suspend fun peekNextPayoutAddress(): PayoutAddress {
+        ensureWalletReadyForMining()
+        return walletRepository.peekUnusedMiningPayoutAddress().getOrThrow()
+    }
 
     override suspend fun fetchBlockTemplate(payoutAddress: PayoutAddress): BlockTemplate {
         val rpc = requireActiveRpcClient()
@@ -149,9 +151,7 @@ class MinerRepository(
         configOverride: MinerConfig? = null,
     ): Result<MinerConfig> = try {
         requireActiveRpcClient()
-        check(walletRepository.state.value.isUnlocked) {
-            "Unlock a wallet before starting solo mining"
-        }
+        ensureWalletReadyForMining()
 
         val prefs = settingsRepository.getSettings().minerPreferences
         val resolvedConfig = configOverride ?: prefs.toMinerConfig(mode)
@@ -242,6 +242,20 @@ class MinerRepository(
             appContext?.stopService(Intent(appContext, MinerForegroundService::class.java))
             MinerForegroundService.registerWorkSourceProvider(null)
             MinerForegroundService.registerControllerProvider(null)
+        }
+    }
+
+    private suspend fun ensureWalletReadyForMining() {
+        var walletState = walletRepository.state.value
+        if (!walletState.isUnlocked) {
+            walletState = walletRepository.ensureInitialized()
+        }
+        if (!walletState.isUnlocked) {
+            if (walletState.wallets.isEmpty()) {
+                throw IllegalStateException("Create a wallet first to start mining")
+            } else {
+                throw IllegalStateException("Wallet is locked — unlock your wallet to mine")
+            }
         }
     }
 

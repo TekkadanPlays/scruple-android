@@ -542,6 +542,40 @@ class MainViewModelTest {
         assertTrue(vm.nodeUiState.value.isEmbeddedNode)
     }
 
+    @Test
+    fun minerOpenWalletCtaRoutesToCreateOrUnlockSheet() = runBlocking {
+        val (container, vm) = createContainer()
+        container.initialize(seedDefaultNodeIfEmpty = false)
+
+        // 1. No wallets exist -> label is "Create Wallet", onOpenWallet navigates to WALLET + opens CREATE
+        vm.selectDestination(ScrupleDestination.MINER)
+        waitUntil {
+            !vm.minerUiState.value.walletReady &&
+                vm.minerUiState.value.walletActionLabel == "Create Wallet"
+        }
+        vm.minerActions.onOpenWallet()
+        waitUntil {
+            vm.selectedDestination.value == ScrupleDestination.WALLET &&
+                vm.walletUiState.value.activeSheet == WalletSheetMode.CREATE
+        }
+
+        // 2. Encrypted wallet exists and is locked -> label is "Unlock Wallet", onOpenWallet navigates to WALLET + opens UNLOCK
+        container.walletRepository.createWallet(name = "locked-vault", passphrase = "correct-password").getOrThrow()
+        container.walletRepository.lockWallet()
+        vm.walletActions.onDismissSheet()
+        vm.selectDestination(ScrupleDestination.MINER)
+        waitUntil {
+            !vm.minerUiState.value.walletReady &&
+                vm.minerUiState.value.walletActionLabel == "Unlock Wallet"
+        }
+        vm.minerActions.onOpenWallet()
+        waitUntil {
+            vm.selectedDestination.value == ScrupleDestination.WALLET &&
+                vm.walletUiState.value.activeSheet == WalletSheetMode.UNLOCK &&
+                vm.walletUiState.value.onboardingState.unlockTarget?.name == "locked-vault"
+        }
+    }
+
     private fun okJson(resultJson: String): MockResponse =
         MockResponse()
             .setResponseCode(200)

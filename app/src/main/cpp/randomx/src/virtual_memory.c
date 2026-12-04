@@ -191,10 +191,16 @@ void setPagesRX(void* ptr, size_t bytes) {
 		pthread_jit_write_protect_np(1);
 		__builtin___clear_cache((char*)ptr, ((char*)ptr) + bytes);
 	} else {
-		pageProtect(ptr, bytes, PAGE_EXECUTE_READ, &errfunc);
+		if (pageProtect(ptr, bytes, PAGE_EXECUTE_READ, &errfunc) == 0) {
+			__builtin___clear_cache((char*)ptr, ((char*)ptr) + bytes);
+		}
 	}
 #else
-	pageProtect(ptr, bytes, PAGE_EXECUTE_READ, &errfunc);
+	if (pageProtect(ptr, bytes, PAGE_EXECUTE_READ, &errfunc) == 0) {
+#if defined(__GNUC__) || defined(__clang__)
+		__builtin___clear_cache((char*)ptr, ((char*)ptr) + bytes);
+#endif
+	}
 #endif
 }
 

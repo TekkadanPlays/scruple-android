@@ -1581,6 +1581,29 @@ class MainViewModel(
             _clipboardEvents.tryEmit(ClipboardEvent("Mining Payout Address", address, sensitive = false))
             postToast("Mining payout address copied")
         },
+        onOpenWallet = {
+            _selectedDestination.value = ScrupleDestination.WALLET
+            val repoState = container.walletRepository.state.value
+            if (repoState.wallets.isEmpty()) {
+                walletActions.onOpenSheet(WalletSheetMode.CREATE)
+            } else if (!repoState.isUnlocked) {
+                val walletsUi = walletUiState.value.wallets
+                val target = walletsUi.firstOrNull { it.isActive && it.isEncrypted }
+                    ?: walletsUi.firstOrNull { it.isEncrypted }
+                    ?: walletsUi.firstOrNull { it.isActive }
+                    ?: walletsUi.firstOrNull()
+                if (target != null && !target.isEncrypted) {
+                    walletActions.onSelectWallet(target)
+                } else {
+                    _walletLocal.update {
+                        it.copy(
+                            activeSheet = WalletSheetMode.UNLOCK,
+                            onboarding = WalletOnboardingUiState(unlockTarget = target),
+                        )
+                    }
+                }
+            }
+        },
     )
 
     // -----------------------------------------------------------------------
@@ -2321,11 +2344,17 @@ class MainViewModel(
         fallbackPayout: PayoutAddress?,
     ): MinerUiState {
         val config = prefs.toMinerConfig(telemetry.mode)
+        val walletActionLabel = if (walletState.wallets.isEmpty()) {
+            "Create Wallet"
+        } else {
+            "Unlock Wallet"
+        }
         return MinerUiState.fromTelemetry(
             telemetry = telemetry,
             config = config,
             memoryAssessment = memoryAssessment,
             walletReady = walletState.isUnlocked,
+            walletActionLabel = walletActionLabel,
             nodeConnected = nodeState.isConnected,
             networkLabel = walletState.activeNetwork.name,
             fallbackPayoutIndex = fallbackPayout?.hdIndex,

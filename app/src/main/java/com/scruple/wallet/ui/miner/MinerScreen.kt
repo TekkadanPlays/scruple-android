@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -309,6 +310,22 @@ private fun MinerHeroCard(
                     Spacer(modifier = Modifier.size(ScrupleSpacing.xs))
                     Text(if (state.isPaused) "Resume" else "Pause")
                 }
+            }
+        } else if (!state.walletReady) {
+            Button(
+                onClick = actions.onOpenWallet,
+                shape = RoundedCornerShape(ScrupleRadius.md),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(ScrupleSpacing.minTouchTarget),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.AccountBalanceWallet,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.size(ScrupleSpacing.xs))
+                Text(state.walletActionLabel.ifBlank { "Unlock Wallet" })
             }
         } else {
             Row(

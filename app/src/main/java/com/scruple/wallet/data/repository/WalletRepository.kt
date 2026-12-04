@@ -124,6 +124,12 @@ class WalletRepository(
     @Volatile
     private var explicitNetworkOverride: Network? = null
 
+    @Volatile
+    private var hasInitialized: Boolean = false
+
+    @Volatile
+    private var explicitlyLockedByUser: Boolean = false
+
     private val _state: MutableStateFlow<WalletRepoState> = run {
         val initialNetwork = lastObservedNodeNetwork ?: Network.MAINNET
         MutableStateFlow(
@@ -152,6 +158,8 @@ class WalletRepository(
         val target = wallets.firstOrNull { it.name == savedName } ?: wallets.firstOrNull()
         val network = resolveActiveNetwork()
         val maturity = resolveCoinbaseMaturity(network)
+        hasInitialized = true
+        explicitlyLockedByUser = false
 
         if (target == null) {
             clearSessionLocked()
@@ -197,6 +205,17 @@ class WalletRepository(
             dsProofs = nodeManager.state.value.dsProofs,
         )
         _state.value
+    }
+
+    /**
+     * Ensures local wallet state has been loaded at least once if it has not been initialized yet
+     * and the user has not explicitly locked the wallet (prevents startup races with mining).
+     */
+    suspend fun ensureInitialized(): WalletRepoState {
+        if (hasInitialized || explicitlyLockedByUser || _state.value.isUnlocked) {
+            return _state.value
+        }
+        return initialize()
     }
 
     /** Reload wallet file list from storage without altering the unlocked session. */
@@ -291,6 +310,8 @@ class WalletRepository(
                 passphraseChars = passphrase?.takeIf { it.isNotEmpty() }?.toCharArray(),
             )
             replaceSessionLocked(session)
+            hasInitialized = true
+            explicitlyLockedByUser = false
             settingsRepository.setActiveWalletFilename(info.name)
             knownUsedHashes.clear()
             val wallets = walletStore.listWallets()
@@ -324,6 +345,8 @@ class WalletRepository(
                 passphraseChars = passphrase?.takeIf { it.isNotEmpty() }?.toCharArray(),
             )
             replaceSessionLocked(session)
+            hasInitialized = true
+            explicitlyLockedByUser = false
             settingsRepository.setActiveWalletFilename(info.name)
             knownUsedHashes.clear()
             val wallets = walletStore.listWallets()
@@ -356,6 +379,8 @@ class WalletRepository(
                 passphraseChars = passphrase?.takeIf { it.isNotEmpty() }?.toCharArray(),
             )
             replaceSessionLocked(session)
+            hasInitialized = true
+            explicitlyLockedByUser = false
             settingsRepository.setActiveWalletFilename(info.name)
             knownUsedHashes.clear()
             val wallets = walletStore.listWallets()
@@ -387,6 +412,8 @@ class WalletRepository(
             val session = walletStore.openWallet(name, passphrase)
             val switching = unlockedSession?.name != session.name
             replaceSessionLocked(session)
+            hasInitialized = true
+            explicitlyLockedByUser = false
             settingsRepository.setActiveWalletFilename(session.name)
             if (switching) {
                 knownUsedHashes.clear()
@@ -407,6 +434,7 @@ class WalletRepository(
 
     /** Lock the active wallet and zeroize in-memory passphrase characters. */
     suspend fun lockWallet() = mutex.withLock {
+        explicitlyLockedByUser = true
         val activeName = _state.value.activeWalletName
         val encrypted = _state.value.isEncrypted
         val wallets = _state.value.wallets

@@ -1,7 +1,9 @@
 package com.scruple.wallet.miner.service
 
+import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.BatteryManager
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
@@ -309,9 +311,160 @@ class MinerForegroundServiceTest {
         waitStatus(MinerStatus.PAUSED_THERMAL)
 
         // Stop via service intent must stop the shared controller cleanly.
-        service.onStartCommand(MinerForegroundService.createStopIntent(context), 0, 4)
+        val stopResult = service.onStartCommand(MinerForegroundService.createStopIntent(context), 0, 4)
+        assertEquals(Service.START_NOT_STICKY, stopResult)
         waitStatus(MinerStatus.IDLE)
 
         serviceController.destroy()
+    }
+
+    @Test
+    fun nullIntentReturnsNotStickyAndStopsSelfImmediately() {
+        val serviceController = Robolectric.buildService(MinerForegroundService::class.java).create()
+        val service = serviceController.get()
+
+        val startMode = service.onStartCommand(null, 0, 1)
+        assertEquals(Service.START_NOT_STICKY, startMode)
+        assertTrue("Null intent must call stopSelf()", Shadows.shadowOf(service).isStoppedBySelf)
+
+        serviceController.destroy()
+    }
+
+    @Test
+    fun errorStatusAndOnTimeoutStopForegroundReleaseWakeLockAndStopSelf() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        // 1. Failing workSource -> MinerStatus.ERROR must release WakeLock, stop foreground, and stopSelf().
+        val failingController = MinerController(
+            hasherFactory = {
+                object : RandomXHasher {
+                    override val isFullMemory: Boolean = false
+                    override val isJitActive: Boolean = true
+                    override val currentSeedHash: ByteArray? = null
+                    override fun initForSeed(seedHash: ByteArray, fullMemory: Boolean) {}
+                    override fun hash(input: ByteArray): ByteArray = ByteArray(32)
+                    override fun close() {}
+                }
+            },
+        )
+        val failingWorkSource = object : MinerWorkSource {
+            override suspend fun getCurrentTip(): ChainTip = ChainTip(0L, "00".repeat(32))
+            override suspend fun peekNextPayoutAddress(): PayoutAddress =
+                throw IllegalStateException("Wallet is locked")
+            override suspend fun fetchBlockTemplate(payoutAddress: PayoutAddress): BlockTemplate =
+                error("unreachable")
+            override suspend fun submitBlock(solvedBlockBytes: ByteArray, height: Long): BlockSubmissionResult =
+                error("unreachable")
+            override suspend fun onBlockAccepted(payoutAddress: PayoutAddress, acceptedHeight: Long): PayoutAddress =
+                error("unreachable")
+        }
+
+        MinerForegroundService.registerControllerProvider { failingController }
+        MinerForegroundService.registerWorkSourceProvider { failingWorkSource }
+
+        val errServiceCtrl = Robolectric.buildService(
+            MinerForegroundService::class.java,
+            MinerForegroundService.createStartIntent(
+                context,
+                MinerConfig(mode = MiningMode.CONTINUOUS, threads = 1, requireCharging = false),
+            ),
+        ).create()
+        val errService = errServiceCtrl.get()
+        val startMode = errService.onStartCommand(
+            MinerForegroundService.createStartIntent(
+                context,
+                MinerConfig(mode = MiningMode.CONTINUOUS, threads = 1, requireCharging = false),
+            ),
+            0,
+            1,
+        )
+        assertEquals(Service.START_NOT_STICKY, startMode)
+
+        val mainLooper = Shadows.shadowOf(Looper.getMainLooper())
+        val deadline = System.currentTimeMillis() + 3_000L
+        while (System.currentTimeMillis() < deadline && !Shadows.shadowOf(errService).isStoppedBySelf) {
+            mainLooper.idle()
+            Thread.sleep(20L)
+        }
+        mainLooper.idle()
+        assertEquals(MinerStatus.ERROR, failingController.telemetry.value.status)
+        assertTrue("ERROR state must stop foreground service", Shadows.shadowOf(errService).isStoppedBySelf)
+        ShadowPowerManager.getLatestWakeLock()?.let {
+            assertFalse("WakeLock must be released on ERROR", it.isHeld)
+        }
+        errServiceCtrl.destroy()
+
+        // 2. Android 15+/17 dataSync FGS onTimeout() must stop controller, release WakeLock, and stopSelf().
+        val timeoutController = MinerController(
+            hasherFactory = {
+                object : RandomXHasher {
+                    override val isFullMemory: Boolean = false
+                    override val isJitActive: Boolean = true
+                    override var currentSeedHash: ByteArray? = null
+                        private set
+                    override fun initForSeed(seedHash: ByteArray, fullMemory: Boolean) {
+                        currentSeedHash = seedHash.copyOf()
+                    }
+                    override fun hash(input: ByteArray): ByteArray {
+                        Thread.sleep(5L)
+                        return ByteArray(32) { 0xff.toByte() }
+                    }
+                    override fun close() {}
+                }
+            },
+        )
+        val okWorkSource = object : MinerWorkSource {
+            override suspend fun getCurrentTip(): ChainTip = ChainTip(1L, "aa".repeat(32))
+            override suspend fun peekNextPayoutAddress(): PayoutAddress = PayoutAddress(0, "xsl1:timeout_0")
+            override suspend fun fetchBlockTemplate(payoutAddress: PayoutAddress): BlockTemplate {
+                val hdr = ByteArray(PowTarget.HEADER_SIZE).apply {
+                    this[0] = 1
+                    for (i in 1 until 33) this[i] = 0xaa.toByte()
+                    this[73] = 0xff.toByte()
+                    this[74] = 0xff.toByte()
+                    this[75] = 0x0f
+                    this[76] = 0x20
+                }
+                return BlockTemplate(1L, "aa".repeat(32), 0x200f_ffff, ByteArray(32) { 0x01 }, hdr, hdr)
+            }
+            override suspend fun submitBlock(solvedBlockBytes: ByteArray, height: Long): BlockSubmissionResult =
+                BlockSubmissionResult.Accepted(height)
+            override suspend fun onBlockAccepted(payoutAddress: PayoutAddress, acceptedHeight: Long): PayoutAddress =
+                PayoutAddress(2, "xsl1:timeout_2")
+        }
+
+        MinerForegroundService.registerControllerProvider { timeoutController }
+        MinerForegroundService.registerWorkSourceProvider { okWorkSource }
+
+        val timeoutServiceCtrl = Robolectric.buildService(
+            MinerForegroundService::class.java,
+            MinerForegroundService.createStartIntent(
+                context,
+                MinerConfig(mode = MiningMode.CONTINUOUS, threads = 1, requireCharging = false),
+            ),
+        ).create().startCommand(0, 7)
+        val timeoutService = timeoutServiceCtrl.get()
+
+        val mineDeadline = System.currentTimeMillis() + 3_000L
+        while (System.currentTimeMillis() < mineDeadline && timeoutController.telemetry.value.status != MinerStatus.MINING) {
+            mainLooper.idle()
+            Thread.sleep(20L)
+        }
+        mainLooper.idle()
+        assertEquals(MinerStatus.MINING, timeoutController.telemetry.value.status)
+
+        timeoutService.onTimeout(7, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        val stopDeadline = System.currentTimeMillis() + 3_000L
+        while (System.currentTimeMillis() < stopDeadline && timeoutController.telemetry.value.status != MinerStatus.IDLE) {
+            mainLooper.idle()
+            Thread.sleep(20L)
+        }
+        mainLooper.idle()
+        assertEquals(MinerStatus.IDLE, timeoutController.telemetry.value.status)
+        assertTrue("onTimeout must call stopSelf()", Shadows.shadowOf(timeoutService).isStoppedBySelf)
+        ShadowPowerManager.getLatestWakeLock()?.let {
+            assertFalse("WakeLock must be released on onTimeout()", it.isHeld)
+        }
+        timeoutServiceCtrl.destroy()
     }
 }

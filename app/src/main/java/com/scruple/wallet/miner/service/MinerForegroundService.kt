@@ -88,23 +88,32 @@ class MinerForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        if (intent == null) {
+            hasStartedMiningInService = false
+            releaseWakeLock()
+            stopForegroundCompat()
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+
+        when (intent.action) {
             ACTION_STOP -> {
+                hasStartedMiningInService = false
                 controller.stop()
                 releaseWakeLock()
                 stopForegroundCompat()
-                stopSelf()
+                stopSelf(startId)
                 return START_NOT_STICKY
             }
 
             ACTION_PAUSE -> {
                 controller.pause("Mining paused from notification.")
-                return START_STICKY
+                return START_NOT_STICKY
             }
 
             ACTION_RESUME -> {
                 controller.resume()
-                return START_STICKY
+                return START_NOT_STICKY
             }
 
             else -> {
@@ -115,10 +124,31 @@ class MinerForegroundService : Service() {
                 if (workSource != null) {
                     hasStartedMiningInService = true
                     controller.start(workSource, config)
+                } else {
+                    hasStartedMiningInService = false
+                    releaseWakeLock()
+                    stopForegroundCompat()
+                    stopSelf(startId)
                 }
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int) {
+        handleServiceTimeout(startId)
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        handleServiceTimeout(startId)
+    }
+
+    private fun handleServiceTimeout(startId: Int) {
+        hasStartedMiningInService = false
+        controller.stop()
+        releaseWakeLock()
+        stopForegroundCompat()
+        stopSelf(startId)
     }
 
     /**
@@ -159,14 +189,19 @@ class MinerForegroundService : Service() {
             controller.telemetry.collect { state ->
                 _sharedTelemetry.value = state
                 syncWakeLock(state.status)
-                maybeUpdateNotification(state)
 
-                if (hasStartedMiningInService && state.status == MinerStatus.IDLE) {
+                if (
+                    hasStartedMiningInService &&
+                    (state.status == MinerStatus.IDLE || state.status == MinerStatus.ERROR)
+                ) {
                     hasStartedMiningInService = false
                     releaseWakeLock()
                     stopForegroundCompat()
                     stopSelf()
+                    return@collect
                 }
+
+                maybeUpdateNotification(state)
             }
         }
     }
@@ -188,7 +223,7 @@ class MinerForegroundService : Service() {
     }
 
     private fun maybeUpdateNotification(telemetry: MinerTelemetry) {
-        if (!telemetry.status.isRunningOrPaused && telemetry.status != MinerStatus.ERROR) {
+        if (!telemetry.status.isRunningOrPaused) {
             return
         }
         val now = System.currentTimeMillis()

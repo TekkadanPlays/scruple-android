@@ -108,6 +108,7 @@ impl RandomXFlag {
     ///
     /// The above flags need to be set manually, if required.
     pub fn get_recommended_flags() -> RandomXFlag {
+        #[allow(unused_mut)]
         let mut flags = RandomXFlag {
             bits: unsafe { randomx_get_flags() },
         };
@@ -115,36 +116,46 @@ impl RandomXFlag {
         {
             // Unprivileged Android apps cannot allocate MAP_HUGETLB pages.
             flags.remove(RandomXFlag::FLAG_LARGE_PAGES);
-            // Enforce W^X-safe JIT (RW <-> RX via FLAG_SECURE) and fall back to
-            // interpreted mode if SELinux denies executable anonymous pages.
-            if flags.contains(RandomXFlag::FLAG_JIT) {
-                let jit_ok = unsafe {
-                    let page_size = libc::sysconf(libc::_SC_PAGESIZE);
-                    let len = if page_size > 0 {
-                        page_size as libc::size_t
-                    } else {
-                        4096
+            #[cfg(target_arch = "aarch64")]
+            {
+                // Disable RandomX ARM64 JIT inside Android app_process64 (PAC/BTI/TBI +
+                // ART signal unwinding conflict with jit_compiler_a64_static.S clobbering
+                // x29/x30). Retain FLAG_HARD_AES for native ARMv8 hardware AES instructions.
+                flags.remove(RandomXFlag::FLAG_JIT | RandomXFlag::FLAG_SECURE);
+            }
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                // Enforce W^X-safe JIT (RW <-> RX via FLAG_SECURE) and fall back to
+                // interpreted mode if SELinux denies executable anonymous pages.
+                if flags.contains(RandomXFlag::FLAG_JIT) {
+                    let jit_ok = unsafe {
+                        let page_size = libc::sysconf(libc::_SC_PAGESIZE);
+                        let len = if page_size > 0 {
+                            page_size as libc::size_t
+                        } else {
+                            4096
+                        };
+                        let mem = libc::mmap(
+                            ptr::null_mut(),
+                            len,
+                            libc::PROT_READ | libc::PROT_WRITE,
+                            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                            -1,
+                            0,
+                        );
+                        if mem == libc::MAP_FAILED {
+                            false
+                        } else {
+                            let rc = libc::mprotect(mem, len, libc::PROT_READ | libc::PROT_EXEC);
+                            libc::munmap(mem, len);
+                            rc == 0
+                        }
                     };
-                    let mem = libc::mmap(
-                        ptr::null_mut(),
-                        len,
-                        libc::PROT_READ | libc::PROT_WRITE,
-                        libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-                        -1,
-                        0,
-                    );
-                    if mem == libc::MAP_FAILED {
-                        false
+                    if jit_ok {
+                        flags.insert(RandomXFlag::FLAG_SECURE);
                     } else {
-                        let rc = libc::mprotect(mem, len, libc::PROT_READ | libc::PROT_EXEC);
-                        libc::munmap(mem, len);
-                        rc == 0
+                        flags.remove(RandomXFlag::FLAG_JIT | RandomXFlag::FLAG_SECURE);
                     }
-                };
-                if jit_ok {
-                    flags.insert(RandomXFlag::FLAG_SECURE);
-                } else {
-                    flags.remove(RandomXFlag::FLAG_JIT | RandomXFlag::FLAG_SECURE);
                 }
             }
         }

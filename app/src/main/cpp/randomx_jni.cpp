@@ -50,10 +50,19 @@ inline randomx_flags sanitizeFlagsForPlatform(randomx_flags flags) {
 #if defined(__ANDROID__)
     // Unprivileged Android apps cannot allocate MAP_HUGETLB pages.
     f &= ~RANDOMX_FLAG_LARGE_PAGES;
-    // Always enforce W^X-safe JIT (RW <-> RX, never RWX) on Android.
+#if defined(__aarch64__)
+    // On Android ARM64 devices (e.g. Pixel 10 / Tensor G5 / Android 17 with PAC, BTI, TBI,
+    // and ART signal-based stack unwinding), RandomX's `jit_compiler_a64_static.S` clobbers
+    // x29 (FP) and x30 (LR) with IMUL_RCP literals and lacks BTI landing pads, causing
+    // SIGSEGV/SIGABRT crashes inside `app_process64`. Disable dynamic JIT on Android ARM64
+    // while keeping RANDOMX_FLAG_HARD_AES (native ARMv8 crypto AES instructions).
+    f &= ~(RANDOMX_FLAG_JIT | RANDOMX_FLAG_SECURE);
+#else
+    // Always enforce W^X-safe JIT (RW <-> RX, never RWX) on Android x86_64/other ABIs.
     if (f & RANDOMX_FLAG_JIT) {
         f |= RANDOMX_FLAG_SECURE;
     }
+#endif
 #endif
     return static_cast<randomx_flags>(f);
 }

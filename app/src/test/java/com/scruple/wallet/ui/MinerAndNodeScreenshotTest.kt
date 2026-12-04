@@ -11,6 +11,7 @@ import com.scruple.wallet.miner.MinerLogEntry
 import com.scruple.wallet.miner.MinerLogLevel
 import com.scruple.wallet.miner.MinerStatus
 import com.scruple.wallet.miner.MiningMode
+import com.scruple.wallet.ui.miner.MinerActions
 import com.scruple.wallet.ui.miner.MinerScreen
 import com.scruple.wallet.ui.miner.MinerUiState
 import com.scruple.wallet.ui.node.NodeActions
@@ -337,5 +338,27 @@ class MinerAndNodeScreenshotTest {
         composeRule.onNodeWithText("ON-PHONE").assertIsDisplayed()
         composeRule.onNodeWithText("Starting on-phone node…").assertIsDisplayed()
         composeRule.onNodeWithText("Connection refused").assertDoesNotExist()
+    }
+
+    @Test
+    fun minerLockedWalletShowsOneTapUnlockCta() {
+        var openWalletClicks = 0
+        composeRule.setContent {
+            ScrupleTheme(darkTheme = true) {
+                MinerScreen(
+                    state = MinerUiState(
+                        status = MinerStatus.IDLE,
+                        walletReady = false,
+                        walletActionLabel = "Unlock Wallet",
+                        nodeConnected = true,
+                        networkLabel = "TESTNET",
+                    ),
+                    actions = MinerActions(onOpenWallet = { openWalletClicks++ }),
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Unlock Wallet").assertIsDisplayed().performClick()
+        assertEquals(1, openWalletClicks)
     }
 }

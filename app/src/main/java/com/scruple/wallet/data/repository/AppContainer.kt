@@ -3,6 +3,7 @@ package com.scruple.wallet.data.repository
 import android.content.Context
 import com.scruple.wallet.core.crypto.NativeSqisignBackend
 import com.scruple.wallet.core.crypto.SqisignBackend
+import com.scruple.wallet.core.params.Network
 import com.scruple.wallet.data.settings.SettingsRepository
 import com.scruple.wallet.data.store.FileWalletStore
 import com.scruple.wallet.data.store.WalletStore
@@ -37,12 +38,22 @@ class AppContainer(
     val embeddedNodeController: EmbeddedNodeController? = null,
 ) {
     /**
-     * Load persisted node profiles and wallet metadata from disk.
+     * Load wallet metadata and persisted node profiles from disk.
+     *
+     * Initializes [walletRepository] FIRST (fast local JSON load, <5ms) before [nodeManager]
+     * (which may boot the embedded Rust node), then syncs the active node's network onto the
+     * wallet without clearing or re-locking it so startup races can never cause spurious
+     * "Wallet is locked" errors.
+     *
      * Optionally seeds default on-phone embedded profiles (`Mainnet` active + `Testnet` 1-tap ready)
      * when [seedDefaultNodeIfEmpty] is `true` and no saved profiles exist yet, and upgrades any
      * legacy unauthenticated default localhost profiles to [NodeMode.EMBEDDED].
      */
     suspend fun initialize(seedDefaultNodeIfEmpty: Boolean = false) {
+        // 1. Unlock plaintext wallet / load wallet list immediately before slow node startup.
+        walletRepository.initialize()
+
+        // 2. Load/upgrade node profiles and start embedded node if active.
         val nodeState = nodeManager.initialize()
         if (seedDefaultNodeIfEmpty && nodeState.profiles.isEmpty()) {
             nodeManager.addOrUpdateProfile(
@@ -63,7 +74,14 @@ class AppContainer(
                 }
             }
         }
-        walletRepository.initialize()
+
+        // 3. Reflect the resolved active node network onto the already-initialized wallet.
+        val resolvedNetwork = nodeManager.state.value.activeProfile?.network?.let {
+            runCatching { Network.fromRpcName(it.rpcName) }.getOrNull()
+        }
+        if (resolvedNetwork != null) {
+            walletRepository.onNetworkChanged(resolvedNetwork, clearChainData = false)
+        }
     }
 
     /** Start periodic background node polling on [scope]. */

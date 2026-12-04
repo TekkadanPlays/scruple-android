@@ -597,6 +597,7 @@ dependencies = [
 [[package]]
 name = "scruple"
 version = "0.1.0-alpha.1"
+source = "git+https://github.com/scruple-money/scruple.git?branch=master#5b40d104c9fb6d6a0b5093894e69960fa3a84e25"
 dependencies = [
  "argon2",
  "bip39",

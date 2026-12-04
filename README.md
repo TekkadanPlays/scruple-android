@@ -76,6 +76,7 @@ scruple-android/
 │       └── test/java/com/scruple/wallet/  # Protocol vectors, native JNI parity, MockWebServer RPC, miner, repo & screenshot tests
 ├── native/
 │   ├── sqisign-jni/                     # Pure-Rust JNI cdylib (sqisign-rs 0.6.1 + rand_chacha 0.3.1) + build-android.sh
+│   ├── scruple-node-jni/                # Embedded Scruple Rust full node JNI cdylib (fetches scruple from GitHub) + build-android.sh
 │   └── host-libs/                       # Host Linux x86_64 .so libs loaded by JVM unit tests via java.library.path
 └── gradle/                              # Gradle 9.3.1 wrapper + libs.versions.toml version catalog
 ```
@@ -109,7 +110,14 @@ Android `libscruple_randomx.so` ABIs (`arm64-v8a`, `armeabi-v7a`, `x86_64`) are 
 # 1. Build libscruple_sqisign.so for arm64-v8a, armeabi-v7a, x86_64 + host Linux x86_64
 ./native/sqisign-jni/build-android.sh
 
-# 2. Build host Linux x86_64 libscruple_randomx.so for JVM unit tests
+# 2. Build libscruple_node.so (embedded full node) for arm64-v8a, x86_64, armeabi-v7a + host Linux x86_64
+#    Pulls `scruple` directly from https://github.com/scruple-money/scruple.git (branch `master`) — no sibling repo required.
+./native/scruple-node-jni/build-android.sh
+
+#    Optional: override with a local checkout during node development:
+#    SCRUPLE_LOCAL_PATH=/path/to/scruple ./native/scruple-node-jni/build-android.sh
+
+# 3. Build host Linux x86_64 libscruple_randomx.so for JVM unit tests
 JAVA_HOME=/home/barry/development/jdk-17 ./app/src/main/cpp/build-host.sh
 ```
 

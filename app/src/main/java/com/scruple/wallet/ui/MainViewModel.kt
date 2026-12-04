@@ -82,7 +82,6 @@ import com.scruple.wallet.ui.wallet.WalletOnboardingUiState
 import com.scruple.wallet.ui.wallet.WalletSheetMode
 import com.scruple.wallet.ui.wallet.WalletSummaryUi
 import com.scruple.wallet.ui.wallet.WalletUiState
-import com.scruple.wallet.ui.wallet.validateScrupleRecipientPreview
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -151,10 +150,12 @@ class MainViewModel(
     private val vaultConfigs = LinkedHashMap<String, MultisigConfig>()
     private val vaultUtxosCache = LinkedHashMap<String, List<SpendableUtxo>>()
     private val minerPrefsMutex = Mutex()
+    private val networkTransitionMutex = Mutex()
     private var parsedPartialTx: PartialTx? = null
     private var previewJob: Job? = null
     private var lastSyncedTipHeight: Long = -1L
     private var lastSyncedWalletName: String? = null
+    private var lastAppliedNetwork: Network? = null
 
     private val settingsState: StateFlow<AppSettings> = container.settingsRepository.settings
         .stateIn(
@@ -240,22 +241,50 @@ class MainViewModel(
     )
 
     init {
+        // Watch node network transitions (activeProfile.network & chainInfo.network) so switching
+        // or editing profiles immediately re-encodes addresses/vaults/payout even while offline.
+        viewModelScope.launch {
+            container.nodeManager.state
+                .map { node ->
+                    val reportedNet = node.chainInfo?.network
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { runCatching { Network.fromRpcName(it) }.getOrNull() }
+                    reportedNet ?: node.activeProfile?.network?.toCoreNetwork()
+                }
+                .distinctUntilChanged()
+                .collect { effectiveNetwork ->
+                    if (effectiveNetwork != null) {
+                        val shouldClear = lastAppliedNetwork != null && lastAppliedNetwork != effectiveNetwork
+                        applyNetworkTransition(effectiveNetwork, clearChainData = shouldClear)
+                    }
+                }
+        }
+
         // Automatically sync wallet when the node connects or chain tip height advances.
         viewModelScope.launch {
             combine(
-                container.nodeManager.state.map { Triple(it.isConnected, it.height, it.activeProfile?.id) }
-                    .distinctUntilChanged(),
+                container.nodeManager.state.map {
+                    NodeSyncSignal(
+                        isConnected = it.isConnected,
+                        height = it.height,
+                        activeProfileId = it.activeProfile?.id,
+                        effectiveNetwork = it.chainInfo?.network
+                            ?.takeIf { n -> n.isNotBlank() }
+                            ?: it.activeProfile?.network?.rpcName,
+                    )
+                }.distinctUntilChanged(),
                 container.walletRepository.state.map { it.isUnlocked to it.activeWalletName }
                     .distinctUntilChanged(),
-            ) { nodeTuple, walletPair ->
-                nodeTuple to walletPair
-            }.collect { (nodeTuple, walletPair) ->
-                val (connected, height, _) = nodeTuple
+            ) { signal, walletPair ->
+                signal to walletPair
+            }.collect { (signal, walletPair) ->
                 val (unlocked, walletName) = walletPair
                 if (unlocked && walletName != null) {
                     refreshFallbackMiningPayout()
-                    if (connected && (height != lastSyncedTipHeight || walletName != lastSyncedWalletName)) {
-                        lastSyncedTipHeight = height
+                    if (signal.isConnected &&
+                        (signal.height != lastSyncedTipHeight || walletName != lastSyncedWalletName)
+                    ) {
+                        lastSyncedTipHeight = signal.height
                         lastSyncedWalletName = walletName
                         withContext(ioDispatcher) {
                             container.walletRepository.syncWallet()
@@ -280,6 +309,11 @@ class MainViewModel(
     val walletActions: WalletActions = object : WalletActions {
         override fun onToggleUnit() {
             _walletLocal.update { it.copy(showGrainsUnit = !it.showGrainsUnit) }
+        }
+
+        override fun onSelectNetwork(networkLabel: String) {
+            val target = NetworkType.fromRpcName(networkLabel) ?: return
+            selectNetwork(target)
         }
 
         override fun onOpenSheet(mode: WalletSheetMode) {
@@ -1551,6 +1585,9 @@ class MainViewModel(
     // -----------------------------------------------------------------------
 
     val nodeActions: NodeActions = NodeActions(
+        onSelectNetwork = { badge ->
+            selectNetwork(badge.toNetworkType())
+        },
         onSelectTab = { tab ->
             _nodeLocal.update { it.copy(selectedTab = tab) }
         },
@@ -1670,6 +1707,94 @@ class MainViewModel(
     // -----------------------------------------------------------------------
     // Internal Orchestration Helpers
     // -----------------------------------------------------------------------
+
+    private fun selectNetwork(networkType: NetworkType) {
+        viewModelScope.launch(ioDispatcher) {
+            val nodeState = container.nodeManager.state.value
+            val currentActive = nodeState.activeProfile
+            val existing = if (currentActive?.network == networkType) {
+                currentActive
+            } else {
+                nodeState.profiles.firstOrNull { it.network == networkType }
+            }
+
+            if (existing != null) {
+                if (currentActive?.id != existing.id) {
+                    container.nodeManager.setActiveProfile(existing.id)
+                }
+            } else {
+                container.nodeManager.addOrUpdateProfile(
+                    profile = NodeProfile.defaultLocalhost(networkType),
+                    activate = true,
+                )
+            }
+
+            applyNetworkTransition(networkType.toCoreNetwork(), clearChainData = true)
+            postToast("Switched to ${networkType.toDisplayName()}")
+
+            _nodeLocal.update { it.copy(isSyncingNow = true, testConnectionResult = null) }
+            val syncRes = container.nodeManager.syncNow()
+            if (syncRes.isSuccess && container.walletRepository.state.value.isUnlocked) {
+                container.walletRepository.syncWallet()
+            }
+            _nodeLocal.update { it.copy(isSyncingNow = false) }
+        }
+    }
+
+    private suspend fun applyNetworkTransition(network: Network, clearChainData: Boolean) {
+        networkTransitionMutex.withLock {
+            val changed = lastAppliedNetwork != network
+            lastAppliedNetwork = network
+            if (changed && clearChainData) {
+                lastSyncedTipHeight = -1L
+                vaultUtxosCache.clear()
+            }
+
+            withContext(ioDispatcher) {
+                container.walletRepository.onNetworkChanged(
+                    network = network,
+                    clearChainData = changed && clearChainData,
+                )
+            }
+
+            // Re-encode cached multisig vault addresses (and clear stale balances on network change).
+            _coinsLocal.update { cur ->
+                val reencodedVaults = cur.multisig.vaults.map { vault ->
+                    val cfg = vaultConfigs[vault.id]
+                    val nextAddr = cfg?.bech32mAddress(network) ?: vault.vaultAddress
+                    if (changed && clearChainData) {
+                        vault.copy(vaultAddress = nextAddr, matureBalanceGrains = 0L, utxoCount = 0)
+                    } else {
+                        vault.copy(vaultAddress = nextAddr)
+                    }
+                }
+                val reencodedActive = cur.multisig.activeVault?.let { active ->
+                    reencodedVaults.firstOrNull { it.id == active.id } ?: active
+                }
+                cur.copy(
+                    selectedUtxoKeys = if (changed && clearChainData) emptySet() else cur.selectedUtxoKeys,
+                    selectedTxDetail = if (changed && clearChainData) null else cur.selectedTxDetail,
+                    multisig = cur.multisig.copy(
+                        vaults = reencodedVaults,
+                        activeVault = reencodedActive,
+                    ),
+                )
+            }
+
+            if (container.walletRepository.state.value.isUnlocked) {
+                refreshFallbackMiningPayout()
+            } else {
+                _fallbackPayout.value = null
+            }
+
+            if (_walletLocal.value.activeSheet == WalletSheetMode.SEND) {
+                if (changed && clearChainData) {
+                    _walletLocal.update { it.copy(sendPreview = null, sendShowConfirm = false) }
+                }
+                scheduleSendPreview()
+            }
+        }
+    }
 
     private fun updateMinerPreferencesSerialized(transform: (MinerPreferences) -> MinerPreferences) {
         viewModelScope.launch(ioDispatcher) {
@@ -1970,11 +2095,13 @@ class MainViewModel(
         val recipientValidation = if (local.sendRecipient.isBlank()) {
             RecipientValidationUi.EMPTY
         } else {
-            val parsed = runCatching { AddressCodec.parseAddressForNetwork(local.sendRecipient, repo.activeNetwork) }.getOrNull()
-            when (parsed?.version) {
-                ScrupleConstants.ADDR_VERSION_SQISIGN_L1 -> RecipientValidationUi.VALID_V1_SINGLE_SIG
-                ScrupleConstants.ADDR_VERSION_MULTISIG_SQISIGN_L1 -> RecipientValidationUi.VALID_V2_MULTISIG
-                else -> validateScrupleRecipientPreview(local.sendRecipient)
+            val parsed = runCatching { AddressCodec.parseAddressWithNetwork(local.sendRecipient) }.getOrNull()
+            when {
+                parsed == null -> RecipientValidationUi.INVALID
+                parsed.network != null && parsed.network != repo.activeNetwork -> RecipientValidationUi.WRONG_NETWORK
+                parsed.version == ScrupleConstants.ADDR_VERSION_SQISIGN_L1 -> RecipientValidationUi.VALID_V1_SINGLE_SIG
+                parsed.version == ScrupleConstants.ADDR_VERSION_MULTISIG_SQISIGN_L1 -> RecipientValidationUi.VALID_V2_MULTISIG
+                else -> RecipientValidationUi.INVALID
             }
         }
 
@@ -2033,6 +2160,7 @@ class MainViewModel(
             labelInput = local.receiveLabelInput,
             showChangeAddresses = local.receiveShowChange,
             recentAddresses = recentAddresses,
+            networkLabel = repo.activeNetwork.name,
         )
 
         return WalletUiState(
@@ -2160,6 +2288,7 @@ class MainViewModel(
             memoryAssessment = memoryAssessment,
             walletReady = walletState.isUnlocked,
             nodeConnected = nodeState.isConnected,
+            networkLabel = walletState.activeNetwork.name,
             fallbackPayoutIndex = fallbackPayout?.hdIndex,
             fallbackPayoutAddress = fallbackPayout?.displayAddress,
         )
@@ -2497,6 +2626,13 @@ class MainViewModel(
         val statusIsError: Boolean = false,
     )
 
+    private data class NodeSyncSignal(
+        val isConnected: Boolean,
+        val height: Long,
+        val activeProfileId: String?,
+        val effectiveNetwork: String?,
+    )
+
     private data class NodeLocalState(
         val selectedTab: NodeSubTab = NodeSubTab.BLOCKS,
         val isSyncingNow: Boolean = false,
@@ -2541,6 +2677,24 @@ class MainViewModel(
             NetworkType.MAINNET -> NodeNetworkBadge.MAINNET
             NetworkType.TESTNET -> NodeNetworkBadge.TESTNET
             NetworkType.DEVNET -> NodeNetworkBadge.DEVNET
+        }
+
+        private fun NodeNetworkBadge.toNetworkType(): NetworkType = when (this) {
+            NodeNetworkBadge.MAINNET -> NetworkType.MAINNET
+            NodeNetworkBadge.TESTNET -> NetworkType.TESTNET
+            NodeNetworkBadge.DEVNET -> NetworkType.DEVNET
+        }
+
+        private fun NetworkType.toCoreNetwork(): Network = when (this) {
+            NetworkType.MAINNET -> Network.MAINNET
+            NetworkType.TESTNET -> Network.TESTNET
+            NetworkType.DEVNET -> Network.DEVNET
+        }
+
+        private fun NetworkType.toDisplayName(): String = when (this) {
+            NetworkType.MAINNET -> "Mainnet"
+            NetworkType.TESTNET -> "Testnet"
+            NetworkType.DEVNET -> "Devnet"
         }
 
         private fun String.toHistoryKind(): WalletHistoryKind = when (trim().lowercase(Locale.US)) {

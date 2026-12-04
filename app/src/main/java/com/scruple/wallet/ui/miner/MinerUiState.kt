@@ -44,6 +44,7 @@ data class MinerUiState(
     val lastError: String? = null,
     val walletReady: Boolean = false,
     val nodeConnected: Boolean = false,
+    val networkLabel: String = "MAINNET",
     val logs: List<MinerLogEntry> = emptyList(),
 ) {
     val isRunningOrPaused: Boolean get() = status.isRunningOrPaused
@@ -57,6 +58,7 @@ data class MinerUiState(
             memoryAssessment: MemoryGuard.MemoryAssessment? = null,
             walletReady: Boolean = true,
             nodeConnected: Boolean = true,
+            networkLabel: String = "MAINNET",
             fallbackPayoutIndex: Int? = null,
             fallbackPayoutAddress: String? = null,
         ): MinerUiState {
@@ -95,6 +97,7 @@ data class MinerUiState(
                 lastError = telemetry.lastError,
                 walletReady = walletReady,
                 nodeConnected = nodeConnected,
+                networkLabel = networkLabel,
                 logs = telemetry.logs,
             )
         }

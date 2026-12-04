@@ -3,10 +3,14 @@ package com.scruple.wallet.ui.node
 import androidx.compose.runtime.Immutable
 
 @Immutable
-enum class NodeNetworkBadge(val label: String) {
-    MAINNET("MAINNET"),
-    TESTNET("TESTNET"),
-    DEVNET("DEVNET"),
+enum class NodeNetworkBadge(
+    val label: String,
+    val displayName: String,
+    val defaultRpcPort: Int,
+) {
+    MAINNET("MAINNET", "Mainnet", 18332),
+    TESTNET("TESTNET", "Testnet", 28332),
+    DEVNET("DEVNET", "Devnet", 18332),
 }
 
 @Immutable
@@ -156,6 +160,7 @@ data class NodeUiState(
  */
 @Immutable
 data class NodeActions(
+    val onSelectNetwork: (NodeNetworkBadge) -> Unit = {},
     val onSelectTab: (NodeSubTab) -> Unit = {},
     val onSyncNow: () -> Unit = {},
     val onSwitchProfile: (String) -> Unit = {},

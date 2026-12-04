@@ -9,6 +9,7 @@ import com.scruple.wallet.data.store.WalletStore
 import com.scruple.wallet.miner.MinerController
 import com.scruple.wallet.miner.pow.NativeRandomXHasher
 import com.scruple.wallet.miner.pow.RandomXHasher
+import com.scruple.wallet.network.node.NetworkType
 import com.scruple.wallet.network.node.NodeManager
 import com.scruple.wallet.network.node.NodeProfile
 import com.scruple.wallet.network.rpc.ScrupleRpcApi
@@ -34,13 +35,20 @@ class AppContainer(
 ) {
     /**
      * Load persisted node profiles and wallet metadata from disk.
-     * Optionally seeds a default localhost profile when [seedDefaultNodeIfEmpty] is `true` and
-     * no saved profiles exist yet.
+     * Optionally seeds default localhost profiles (`Mainnet` active + `Testnet` 1-tap ready)
+     * when [seedDefaultNodeIfEmpty] is `true` and no saved profiles exist yet.
      */
     suspend fun initialize(seedDefaultNodeIfEmpty: Boolean = false) {
         val nodeState = nodeManager.initialize()
         if (seedDefaultNodeIfEmpty && nodeState.profiles.isEmpty()) {
-            nodeManager.addOrUpdateProfile(NodeProfile.defaultLocalhost(), activate = true)
+            nodeManager.addOrUpdateProfile(
+                NodeProfile.defaultLocalhost(NetworkType.MAINNET),
+                activate = true,
+            )
+            nodeManager.addOrUpdateProfile(
+                NodeProfile.defaultLocalhost(NetworkType.TESTNET),
+                activate = false,
+            )
         }
         walletRepository.initialize()
     }

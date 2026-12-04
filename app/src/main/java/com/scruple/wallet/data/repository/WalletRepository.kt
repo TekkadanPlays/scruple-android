@@ -115,16 +115,25 @@ class WalletRepository(
 ) {
     private val mutex = Mutex()
 
-    private val _state = MutableStateFlow(
-        WalletRepoState(
-            activeNetwork = resolveActiveNetwork(),
-            coinbaseMaturity = resolveCoinbaseMaturity(resolveActiveNetwork()),
-        ),
-    )
-    val state: StateFlow<WalletRepoState> = _state.asStateFlow()
-
     @Volatile
     private var unlockedSession: UnlockedWalletSession? = null
+
+    @Volatile
+    private var lastObservedNodeNetwork: Network? = nodeReportedNetworkOrNull()
+
+    @Volatile
+    private var explicitNetworkOverride: Network? = null
+
+    private val _state: MutableStateFlow<WalletRepoState> = run {
+        val initialNetwork = lastObservedNodeNetwork ?: Network.MAINNET
+        MutableStateFlow(
+            WalletRepoState(
+                activeNetwork = initialNetwork,
+                coinbaseMaturity = resolveCoinbaseMaturity(initialNetwork),
+            ),
+        )
+    }
+    val state: StateFlow<WalletRepoState> = _state.asStateFlow()
 
     /** Lowercase 64-hex address hashes known to have been seen on-chain or holding live UTXOs. */
     private val knownUsedHashes = LinkedHashSet<String>()
@@ -195,6 +204,75 @@ class WalletRepository(
         val wallets = walletStore.listWallets()
         _state.update { it.copy(wallets = wallets) }
         wallets
+    }
+
+    /**
+     * Immediately apply a network switch (`MAINNET` / `TESTNET` / `DEVNET`) even while offline:
+     * updates [WalletRepoState.activeNetwork] and `coinbaseMaturity`, re-encodes all wallet
+     * [AddressInfo] Bech32m strings (`xsl1...` / `txsl1...` / `dxsl1...`), and when
+     * [clearChainData] is `true` and the network actually changed, clears stale chain UTXOs,
+     * history, double-spend proofs, and fee presets so funds from the prior chain never leak.
+     */
+    suspend fun onNetworkChanged(
+        network: Network,
+        clearChainData: Boolean = true,
+    ): WalletRepoState = mutex.withLock {
+        lastObservedNodeNetwork = nodeReportedNetworkOrNull()
+        explicitNetworkOverride = network
+        val cur = _state.value
+        val networkChanged = cur.activeNetwork != network
+        val shouldClear = clearChainData && networkChanged
+        val maturity = NetworkParams.forNetwork(network).coinbaseMaturity
+
+        if (shouldClear) {
+            knownUsedHashes.clear()
+        }
+
+        val nextUtxos = if (shouldClear) emptyList() else cur.utxos
+        val nextHistory = if (shouldClear) emptyList() else cur.history
+        val nextDsProofs = if (shouldClear) emptyList() else cur.dsProofs
+        val nextFeePresets = if (shouldClear) FeeRatePresets() else cur.feePresets
+        val nextHeight = if (shouldClear) 0L else cur.chainHeight
+        val nextSyncedAt = if (shouldClear) null else cur.lastSyncedEpochMs
+
+        val wallet = unlockedSession?.wallet
+        val utxoMap = nextUtxos.associate { it.outpoint to it.utxo }
+        val nextBalance = if (wallet != null) {
+            WalletManager.availableBalance(
+                wallet = wallet,
+                utxos = utxoMap,
+                currentHeight = nextHeight,
+                coinbaseMaturity = maturity,
+            )
+        } else {
+            BalanceBreakdown()
+        }
+        val nextAddresses = if (wallet != null) {
+            buildAddressInfoList(
+                wallet = wallet,
+                network = network,
+                utxos = nextUtxos,
+                usedHashes = knownUsedHashes,
+            )
+        } else {
+            emptyList()
+        }
+
+        val updated = cur.copy(
+            activeNetwork = network,
+            chainHeight = nextHeight,
+            coinbaseMaturity = maturity,
+            utxos = nextUtxos,
+            balance = nextBalance,
+            history = nextHistory,
+            addresses = nextAddresses,
+            feePresets = nextFeePresets,
+            dsProofs = nextDsProofs,
+            lastSyncedEpochMs = nextSyncedAt,
+            lastError = if (shouldClear) null else cur.lastError,
+        )
+        _state.value = updated
+        updated
     }
 
     /** Create a new 24-word HD wallet (supporting optional 32-byte BYOE entropy and Argon2id passphrase). */
@@ -1355,7 +1433,7 @@ class WalletRepository(
         }
     }
 
-    private fun resolveActiveNetwork(): Network {
+    private fun nodeReportedNetworkOrNull(): Network? {
         val nodeState = nodeManager.state.value
         val reported = nodeState.chainInfo?.network?.takeIf { it.isNotBlank() }
         if (reported != null) {
@@ -1365,12 +1443,32 @@ class WalletRepository(
         if (profileNet != null) {
             runCatching { Network.fromRpcName(profileNet) }.getOrNull()?.let { return it }
         }
-        return Network.MAINNET
+        return null
+    }
+
+    private fun resolveActiveNetwork(): Network {
+        val nodeNet = nodeReportedNetworkOrNull()
+        if (nodeNet != null) {
+            if (nodeNet != lastObservedNodeNetwork) {
+                lastObservedNodeNetwork = nodeNet
+                explicitNetworkOverride = null
+            }
+            return explicitNetworkOverride ?: nodeNet
+        }
+        return explicitNetworkOverride ?: _state.value.activeNetwork
     }
 
     private fun resolveCoinbaseMaturity(network: Network): Long {
-        val reported = nodeManager.state.value.chainInfo?.coinbaseMaturity ?: 0L
-        return if (reported > 0L) reported else NetworkParams.forNetwork(network).coinbaseMaturity
+        val chainInfo = nodeManager.state.value.chainInfo
+        val reported = chainInfo?.coinbaseMaturity ?: 0L
+        val chainMatches = chainInfo?.network?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { Network.fromRpcName(it) == network }.getOrDefault(false) }
+            ?: false
+        return if (reported > 0L && chainMatches) {
+            reported
+        } else {
+            NetworkParams.forNetwork(network).coinbaseMaturity
+        }
     }
 
     private fun requireUnlockedSessionLocked(): UnlockedWalletSession =

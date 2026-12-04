@@ -104,7 +104,26 @@ enum class RecipientValidationUi {
     EMPTY,
     VALID_V1_SINGLE_SIG,
     VALID_V2_MULTISIG,
+    WRONG_NETWORK,
     INVALID,
+}
+
+fun networkLabelTone(networkLabel: String): StatusTone = when (networkLabel.trim().uppercase()) {
+    "TESTNET" -> StatusTone.WARNING
+    "DEVNET" -> StatusTone.INFO
+    else -> StatusTone.PRIMARY
+}
+
+fun networkIndexFromLabel(networkLabel: String): Int = when (networkLabel.trim().uppercase()) {
+    "TESTNET" -> 1
+    "DEVNET" -> 2
+    else -> 0
+}
+
+fun networkLabelFromIndex(index: Int): String = when (index) {
+    1 -> "TESTNET"
+    2 -> "DEVNET"
+    else -> "MAINNET"
 }
 
 data class SendFormUiState(
@@ -152,6 +171,7 @@ data class ReceiveUiState(
     val labelInput: String = "",
     val showChangeAddresses: Boolean = false,
     val recentAddresses: List<RecentAddressUi> = emptyList(),
+    val networkLabel: String = "MAINNET",
 ) {
     val activeAddress: String
         get() = if (preferBech32m && bech32mAddress.isNotBlank()) bech32mAddress else legacyAddress
@@ -208,6 +228,7 @@ data class WalletUiState(
  */
 interface WalletActions {
     fun onToggleUnit() {}
+    fun onSelectNetwork(networkLabel: String) {}
     fun onOpenSheet(mode: WalletSheetMode) {}
     fun onDismissSheet() {}
     fun onNavigateToCoinsActivity() {}

@@ -102,15 +102,29 @@ fun MinerScreen(
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
-                val memTag = if (state.fullMemoryActive || (!state.isRunningOrPaused && state.fullMemoryRequested)) {
-                    "RandomX · 2 GB"
-                } else {
-                    "RandomX · 256 MB"
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(ScrupleSpacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val normalizedNet = state.networkLabel.trim().uppercase()
+                    if (normalizedNet.isNotEmpty()) {
+                        val netTone = when (normalizedNet) {
+                            "TESTNET" -> StatusTone.WARNING
+                            "DEVNET" -> StatusTone.INFO
+                            else -> StatusTone.PRIMARY
+                        }
+                        StatusPill(text = normalizedNet, tone = netTone)
+                    }
+                    val memTag = if (state.fullMemoryActive || (!state.isRunningOrPaused && state.fullMemoryRequested)) {
+                        "RandomX · 2 GB"
+                    } else {
+                        "RandomX · 256 MB"
+                    }
+                    StatusPill(
+                        text = memTag,
+                        tone = if (state.fullMemoryActive) StatusTone.INFO else StatusTone.MUTED,
+                    )
                 }
-                StatusPill(
-                    text = memTag,
-                    tone = if (state.fullMemoryActive) StatusTone.INFO else StatusTone.MUTED,
-                )
             }
         }
 

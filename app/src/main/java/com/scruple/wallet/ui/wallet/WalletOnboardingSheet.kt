@@ -84,6 +84,7 @@ fun WalletOnboardingSheet(
     actions: WalletActions,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    networkLabel: String = "MAINNET",
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -104,6 +105,7 @@ fun WalletOnboardingSheet(
             onboarding = onboarding,
             actions = actions,
             onDismiss = onDismiss,
+            networkLabel = networkLabel,
         )
     }
 }
@@ -117,6 +119,7 @@ fun WalletOnboardingContent(
     actions: WalletActions,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    networkLabel: String = "MAINNET",
 ) {
     Column(
         modifier = modifier
@@ -141,6 +144,7 @@ fun WalletOnboardingContent(
             )
             WalletSheetMode.CREATE -> CreateWalletByoeSection(
                 onboarding = onboarding,
+                networkLabel = networkLabel,
                 actions = actions,
                 onDismiss = onDismiss,
             )
@@ -150,6 +154,7 @@ fun WalletOnboardingContent(
             )
             WalletSheetMode.RECOVER -> RecoverWalletSection(
                 onboarding = onboarding,
+                networkLabel = networkLabel,
                 actions = actions,
                 onDismiss = onDismiss,
             )
@@ -403,8 +408,42 @@ private fun WalletUnlockSection(
 }
 
 @Composable
+private fun OnboardingNetworkSelector(
+    networkLabel: String,
+    onSelectNetwork: (String) -> Unit,
+) {
+    val normalized = networkLabel.trim().uppercase().ifBlank { "MAINNET" }
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(ScrupleSpacing.xs),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "ACTIVE NETWORK",
+                style = ScrupleTextStyles.sectionEyebrow,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            StatusPill(
+                text = normalized,
+                tone = networkLabelTone(normalized),
+            )
+        }
+        SegmentedTabs(
+            options = listOf("Mainnet", "Testnet", "Devnet"),
+            selectedIndex = networkIndexFromLabel(normalized),
+            onSelect = { idx -> onSelectNetwork(networkLabelFromIndex(idx)) },
+        )
+    }
+}
+
+@Composable
 private fun CreateWalletByoeSection(
     onboarding: WalletOnboardingUiState,
+    networkLabel: String,
     actions: WalletActions,
     onDismiss: () -> Unit,
 ) {
@@ -414,6 +453,11 @@ private fun CreateWalletByoeSection(
         title = "New Wallet (BYOE)",
         subtitle = "24-word BIP-39 SQIsign HD wallet with optional Bring-Your-Own-Entropy",
         onDismiss = onDismiss,
+    )
+
+    OnboardingNetworkSelector(
+        networkLabel = networkLabel,
+        onSelectNetwork = actions::onSelectNetwork,
     )
 
     OutlinedTextField(
@@ -768,6 +812,7 @@ private fun MnemonicWordCell(
 @Composable
 private fun RecoverWalletSection(
     onboarding: WalletOnboardingUiState,
+    networkLabel: String,
     actions: WalletActions,
     onDismiss: () -> Unit,
 ) {
@@ -777,6 +822,11 @@ private fun RecoverWalletSection(
         title = "Recover / Import Wallet",
         subtitle = "Restore from a 24-word BIP-39 phrase or desktop wallet.json",
         onDismiss = onDismiss,
+    )
+
+    OnboardingNetworkSelector(
+        networkLabel = networkLabel,
+        onSelectNetwork = actions::onSelectNetwork,
     )
 
     SegmentedTabs(

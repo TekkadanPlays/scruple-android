@@ -26,7 +26,9 @@ import com.scruple.wallet.ui.node.NodeScreen
 import com.scruple.wallet.ui.node.NodeSubTab
 import com.scruple.wallet.ui.node.NodeUiState
 import com.scruple.wallet.ui.node.ThemeOption
+import com.scruple.wallet.ui.node.swapDefaultRpcPort
 import com.scruple.wallet.ui.theme.ScrupleTheme
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -82,6 +84,7 @@ class MinerAndNodeScreenshotTest {
         thermalStatus = 0,
         walletReady = true,
         nodeConnected = true,
+        networkLabel = "TESTNET",
         logs = listOf(
             MinerLogEntry(1_796_258_100_000L, MinerLogLevel.INFO, "RandomX ready: Light 256 MB · JIT active."),
             MinerLogEntry(1_796_258_420_000L, MinerLogLevel.SUCCESS, "Mined block #14207 accepted! Rotated next payout -> [#6] txsl1pwz…5mvr7f"),
@@ -166,6 +169,7 @@ class MinerAndNodeScreenshotTest {
 
         composeRule.onNodeWithText("184.6 H/s").assertIsDisplayed()
         composeRule.onNodeWithText("MINING").assertIsDisplayed()
+        composeRule.onNodeWithText("TESTNET").assertIsDisplayed()
         composeRule.onNodeWithText("Stop Mining").assertIsDisplayed()
 
         val png = ComposeScreenshotCapture.capture(composeRule, "miner_dark.png")
@@ -203,6 +207,9 @@ class MinerAndNodeScreenshotTest {
 
         composeRule.onNodeWithText("Home Testnet Node").assertIsDisplayed()
         composeRule.onNodeWithText("CONNECTED").assertIsDisplayed()
+        composeRule.onNodeWithText("Mainnet").assertIsDisplayed()
+        composeRule.onNodeWithText("Testnet").assertIsDisplayed()
+        composeRule.onNodeWithText("Devnet").assertIsDisplayed()
         composeRule.onAllNodesWithText("#14,208").onFirst().assertIsDisplayed()
 
         val png = ComposeScreenshotCapture.capture(composeRule, "node_dark.png")
@@ -224,5 +231,35 @@ class MinerAndNodeScreenshotTest {
         val png = ComposeScreenshotCapture.capture(composeRule, "node_peers_dark.png")
         assertTrue(png.exists() && png.length() > 1_000L)
         saveToBrain(png, "node_peers_dark.png")
+    }
+
+    @Test
+    fun networkSwitcherCallbackAndRpcPortAutoSwapWork() {
+        val selected = mutableListOf<NodeNetworkBadge>()
+        composeRule.setContent {
+            ScrupleTheme(darkTheme = true) {
+                NodeScreen(
+                    state = sampleConnectedNodeState(selectedTab = NodeSubTab.BLOCKS),
+                    actions = NodeActions(onSelectNetwork = { selected.add(it) }),
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Mainnet").performClick()
+        composeRule.onNodeWithText("Devnet").performClick()
+        assertEquals(listOf(NodeNetworkBadge.MAINNET, NodeNetworkBadge.DEVNET), selected)
+
+        assertEquals(
+            "http://127.0.0.1:28332",
+            swapDefaultRpcPort("http://127.0.0.1:18332", NodeNetworkBadge.MAINNET, NodeNetworkBadge.TESTNET),
+        )
+        assertEquals(
+            "https://node.home.arpa:18332/rpc",
+            swapDefaultRpcPort("https://node.home.arpa:28332/rpc", NodeNetworkBadge.TESTNET, NodeNetworkBadge.MAINNET),
+        )
+        assertEquals(
+            "https://custom.node:9999",
+            swapDefaultRpcPort("https://custom.node:9999", NodeNetworkBadge.MAINNET, NodeNetworkBadge.TESTNET),
+        )
     }
 }

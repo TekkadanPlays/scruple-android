@@ -359,6 +359,120 @@ class MainViewModelTest {
         assertFalse(vm.minerUiState.value.fullMemorySupported)
     }
 
+    @Test
+    fun oneTapTestnetSwitchOfflineReencodesAllSurfacesAndRejectsWrongNetworkSend() = runBlocking {
+        val mainnetAddrHash = AtomicReference<String?>(null)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val method = Json.parseToJsonElement(request.body.readUtf8())
+                    .jsonObject["method"]!!.jsonPrimitive.content
+                return when (method) {
+                    "info" -> okJson(
+                        """{"height":50,"header_height":50,"tip_hash":"${"11".repeat(32)}","genesis_hash":"725a1294086b54c0cef65fa0b4539402b4b81ce746bd753f25409f021587094a","mempool_len":0,"mempool_bytes":0,"utxo_count":1,"pruned_below_height":0,"next_target_bits":"0x1e0fffff","peers":[],"connected_peers":0,"ban_count":0,"network":"mainnet","coinbase_maturity":24,"block_reward":100000000,"dust_floor":5000,"txindex":true,"clock_skew_warnings":0,"dsproof_count":0}"""
+                    )
+                    "utxos" -> {
+                        val h = mainnetAddrHash.get()
+                        if (h != null) {
+                            val ints = HexCodec.decodeStrict(h).joinToString(",") { (it.toInt() and 0xFF).toString() }
+                            val txidInts = List(32) { 3 }.joinToString(",")
+                            okJson(
+                                """[{"outpoint":{"height":5,"tx_index":0,"out_index":0},"utxo":{"txid":[$txidInts],"output":{"addr_version":1,"addr_hash":[$ints],"amount":100000000},"is_coinbase":true},"mature":true}]"""
+                            )
+                        } else {
+                            okJson("[]")
+                        }
+                    }
+                    "seen_addresses", "address_history", "peers", "ban_list", "dsproofs" -> okJson("[]")
+                    "mempool" -> okJson("""{"count":0,"bytes":0,"txs":[]}""")
+                    "get_headers" -> okJson("""{"tip_height":50,"headers":[]}""")
+                    else -> okJson("{}")
+                }
+            }
+        }
+
+        val (container, vm) = createContainer()
+        // Seed default profiles (Mainnet + Testnet localhost)
+        container.initialize(seedDefaultNodeIfEmpty = true)
+        waitUntil { vm.nodeUiState.value.profiles.size == 2 }
+        assertTrue(vm.nodeUiState.value.profiles.any { it.network == NodeNetworkBadge.TESTNET })
+
+        // Point Mainnet profile to MockWebServer, create wallet, sync Mainnet UTXO, derive multisig vault
+        vm.nodeActions.onSaveProfile(
+            NodeProfileDraft(
+                id = "localhost-mainnet",
+                name = "Mainnet Mock",
+                rpcUrl = server.url("/").toString(),
+                cookieToken = "main-tok",
+                network = NodeNetworkBadge.MAINNET,
+            ),
+        )
+        waitUntil { vm.nodeUiState.value.connectionStatus == NodeConnectionBadge.CONNECTED }
+
+        container.walletRepository.createWallet(name = "multi-net-wallet", passphrase = null).getOrThrow()
+        val key0 = container.walletRepository.state.value.activeWallet!!.keys.first()
+        mainnetAddrHash.set(key0.addrHashHex)
+        container.walletRepository.syncWallet().getOrThrow()
+        waitUntil {
+            vm.walletUiState.value.balance.spendableGrains == 100_000_000L &&
+                vm.walletUiState.value.receiveState.bech32mAddress.startsWith("xsl1p") &&
+                vm.minerUiState.value.activePayoutAddress?.startsWith("xsl1p") == true
+        }
+        assertEquals("MAINNET", vm.walletUiState.value.networkLabel)
+        assertEquals("MAINNET", vm.walletUiState.value.receiveState.networkLabel)
+        assertEquals("MAINNET", vm.minerUiState.value.networkLabel)
+
+        val pk2 = HexCodec.encode(FakeSqisignBackend.keypairFromSeed32(ByteArray(32) { 12 }).first)
+        vm.coinsActions.onMultisigThresholdChanged(2)
+        vm.coinsActions.onMultisigPubkeysInputChanged("${key0.pubkeyHex}\n$pk2")
+        vm.coinsActions.onMultisigDeriveVault()
+        waitUntil { vm.coinsUiState.value.multisig.activeVault?.vaultAddress?.startsWith("xsl1z") == true }
+
+        // 1-tap switch to TESTNET while Testnet node (127.0.0.1:28332) is OFFLINE!
+        vm.walletActions.onSelectNetwork("TESTNET")
+        waitUntil {
+            vm.walletUiState.value.networkLabel == "TESTNET" &&
+                vm.walletUiState.value.receiveState.networkLabel == "TESTNET" &&
+                vm.walletUiState.value.receiveState.bech32mAddress.startsWith("txsl1p") &&
+                vm.minerUiState.value.networkLabel == "TESTNET" &&
+                vm.minerUiState.value.activePayoutAddress?.startsWith("txsl1p") == true &&
+                vm.nodeUiState.value.activeProfile?.network == NodeNetworkBadge.TESTNET &&
+                vm.coinsUiState.value.utxos.isEmpty() &&
+                vm.coinsUiState.value.multisig.activeVault?.vaultAddress?.startsWith("txsl1z") == true
+        }
+        assertEquals("TESTNET", vm.walletUiState.value.sendState.networkLabel)
+        assertEquals(0L, vm.walletUiState.value.balance.spendableGrains)
+        assertTrue(vm.coinsUiState.value.addresses.first().address.startsWith("txsl1p"))
+
+        // On Testnet, pasting a Mainnet xsl1... address MUST produce WRONG_NETWORK (never green valid!)
+        val mainnetAddr = AddressCodec.formatBech32m(
+            Network.MAINNET,
+            ScrupleConstants.ADDR_VERSION_SQISIGN_L1,
+            ByteArray(32) { 0x24 },
+        )
+        val testnetAddr = AddressCodec.formatBech32m(
+            Network.TESTNET,
+            ScrupleConstants.ADDR_VERSION_SQISIGN_L1,
+            ByteArray(32) { 0x24 },
+        )
+        vm.walletActions.onOpenSheet(WalletSheetMode.SEND)
+        vm.walletActions.onSendRecipientChanged(mainnetAddr)
+        waitUntil { vm.walletUiState.value.sendState.recipientValidation == RecipientValidationUi.WRONG_NETWORK }
+        assertFalse(vm.walletUiState.value.sendState.canReview)
+
+        // Pasting a Testnet txsl1... address produces VALID_V1_SINGLE_SIG
+        vm.walletActions.onSendRecipientChanged(testnetAddr)
+        waitUntil { vm.walletUiState.value.sendState.recipientValidation == RecipientValidationUi.VALID_V1_SINGLE_SIG }
+
+        // 1-tap switch to DEVNET on Node tab creates & activates Devnet localhost profile and re-encodes to dxsl1...
+        vm.nodeActions.onSelectNetwork(NodeNetworkBadge.DEVNET)
+        waitUntil {
+            vm.walletUiState.value.networkLabel == "DEVNET" &&
+                vm.walletUiState.value.receiveState.bech32mAddress.startsWith("dxsl1p") &&
+                vm.coinsUiState.value.multisig.activeVault?.vaultAddress?.startsWith("dxsl1z") == true &&
+                vm.nodeUiState.value.activeProfile?.network == NodeNetworkBadge.DEVNET
+        }
+    }
+
     private fun okJson(resultJson: String): MockResponse =
         MockResponse()
             .setResponseCode(200)

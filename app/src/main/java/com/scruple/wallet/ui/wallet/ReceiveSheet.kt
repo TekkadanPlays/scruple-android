@@ -137,6 +137,10 @@ fun ReceiveSheetContent(
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
+                StatusPill(
+                    text = state.networkLabel,
+                    tone = networkLabelTone(state.networkLabel),
+                )
                 val idxLabel = state.hdIndex?.let {
                     if (state.isChange) "#$it · change" else "#$it · even"
                 } ?: "legacy"

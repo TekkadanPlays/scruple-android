@@ -150,7 +150,10 @@ fun SendSheetContent(
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
-                StatusPill(text = state.networkLabel, tone = StatusTone.PRIMARY)
+                StatusPill(
+                    text = state.networkLabel,
+                    tone = networkLabelTone(state.networkLabel),
+                )
             }
             IconButton(onClick = onClose) {
                 Icon(
@@ -211,6 +214,13 @@ fun SendSheetContent(
                 }
                 RecipientValidationUi.VALID_V2_MULTISIG -> {
                     StatusPill(text = "v2 native multisig vault", tone = StatusTone.INFO, leadingDot = true)
+                }
+                RecipientValidationUi.WRONG_NETWORK -> {
+                    StatusPill(
+                        text = "Wrong network — switch network or use matching address",
+                        tone = StatusTone.NEGATIVE,
+                        leadingDot = true,
+                    )
                 }
                 RecipientValidationUi.INVALID -> {
                     StatusPill(text = "Invalid Scruple address", tone = StatusTone.NEGATIVE, leadingDot = true)

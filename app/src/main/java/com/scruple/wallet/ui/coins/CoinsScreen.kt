@@ -964,7 +964,7 @@ private fun MultisigSegmentContent(
                                     value = state.proposeRecipient,
                                     onValueChange = actions::onMultisigProposeRecipientChanged,
                                     modifier = Modifier.fillMaxWidth(),
-                                    label = { Text("Recipient (xsl1 / xsl2)") },
+                                    label = { Text("Recipient (xsl1 / txsl1 / xsl2)") },
                                     singleLine = true,
                                     textStyle = ScrupleTextStyles.monoData,
                                     shape = RoundedCornerShape(ScrupleRadius.md),

@@ -52,6 +52,7 @@ import com.scruple.wallet.ui.components.ScrupleCard
 import com.scruple.wallet.ui.components.ScrupleIconMark
 import com.scruple.wallet.ui.components.ScrupleWordmark
 import com.scruple.wallet.ui.components.SectionHeader
+import com.scruple.wallet.ui.components.SegmentedTabs
 import com.scruple.wallet.ui.components.SignedAmountText
 import com.scruple.wallet.ui.components.StatusPill
 import com.scruple.wallet.ui.components.StatusTone
@@ -126,6 +127,8 @@ fun WalletScreen(
             item(key = "wallet_empty_onboarding") {
                 WalletNoActiveCard(
                     hasExistingWallets = state.wallets.isNotEmpty(),
+                    networkLabel = state.networkLabel,
+                    onSelectNetwork = actions::onSelectNetwork,
                     onCreateWallet = { actions.onOpenSheet(WalletSheetMode.CREATE) },
                     onRecoverWallet = { actions.onOpenSheet(WalletSheetMode.RECOVER) },
                     onOpenSwitcher = { actions.onOpenSheet(WalletSheetMode.SWITCHER) },
@@ -252,6 +255,7 @@ fun WalletScreen(
                 onboarding = state.onboardingState,
                 actions = actions,
                 onDismiss = actions::onDismissSheet,
+                networkLabel = state.networkLabel,
             )
         }
         WalletSheetMode.NONE -> Unit
@@ -314,26 +318,33 @@ private fun WalletTopBar(
             }
         }
 
-        // Node sync & network status pill
-        val nodeText = when {
+        // Node sync & full network status pill (never truncates TESTNET; stays visible while syncing)
+        val normalizedNet = stateNetworkLabelOrDefault(networkLabel)
+        val netTone = networkLabelTone(normalizedNet)
+        val netColor = netTone.resolveColor()
+        val isNonMainnet = normalizedNet != "MAINNET"
+        val nodeSuffix = when {
             nodeStatus == NodeStatusUi.SYNCING && headerHeight > chainHeight ->
                 "#${formatGrainsCount(chainHeight)}/${formatGrainsCount(headerHeight)}"
             nodeStatus == NodeStatusUi.CONNECTED && chainHeight > 0L ->
-                "${networkLabel.take(4)} · #${formatGrainsCount(chainHeight)}"
-            else -> "${networkLabel.take(4)} · ${nodeStatus.label}"
+                "#${formatGrainsCount(chainHeight)}"
+            else -> nodeStatus.label
         }
         Surface(
             onClick = onNodePillClick,
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(ScrupleStroke.hairline, semantic.hairline),
+            color = if (isNonMainnet) netColor.copy(alpha = ScrupleColors.BadgeTintAlpha) else MaterialTheme.colorScheme.surface,
+            border = BorderStroke(
+                ScrupleStroke.hairline,
+                if (isNonMainnet) netColor.copy(alpha = 0.45f) else semantic.hairline,
+            ),
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Box(
                     modifier = Modifier
@@ -342,23 +353,36 @@ private fun WalletTopBar(
                         .background(nodeStatus.tone.resolveColor()),
                 )
                 Text(
-                    text = nodeText,
+                    text = normalizedNet,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = netColor,
+                    maxLines = 1,
+                )
+                Text(
+                    text = "· $nodeSuffix",
                     style = MaterialTheme.typography.labelSmall.tabular(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
     }
 }
 
+private fun stateNetworkLabelOrDefault(raw: String): String =
+    raw.trim().uppercase().ifBlank { "MAINNET" }
+
 @Composable
 private fun WalletNoActiveCard(
     hasExistingWallets: Boolean,
+    networkLabel: String,
+    onSelectNetwork: (String) -> Unit,
     onCreateWallet: () -> Unit,
     onRecoverWallet: () -> Unit,
     onOpenSwitcher: () -> Unit,
 ) {
+    val normalizedNet = stateNetworkLabelOrDefault(networkLabel)
     ScrupleCard(
         contentPadding = PaddingValues(ScrupleSpacing.lg),
     ) {
@@ -374,7 +398,32 @@ private fun WalletNoActiveCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Spacer(modifier = Modifier.height(ScrupleSpacing.xs))
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(ScrupleSpacing.xs),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "NETWORK",
+                        style = ScrupleTextStyles.sectionEyebrow,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    StatusPill(
+                        text = normalizedNet,
+                        tone = networkLabelTone(normalizedNet),
+                    )
+                }
+                SegmentedTabs(
+                    options = listOf("Mainnet", "Testnet", "Devnet"),
+                    selectedIndex = networkIndexFromLabel(normalizedNet),
+                    onSelect = { idx -> onSelectNetwork(networkLabelFromIndex(idx)) },
+                )
+            }
+            Spacer(modifier = Modifier.height(ScrupleSpacing.xxs))
             if (hasExistingWallets) {
                 Button(
                     onClick = onOpenSwitcher,

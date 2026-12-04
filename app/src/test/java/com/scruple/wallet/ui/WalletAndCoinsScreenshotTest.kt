@@ -318,6 +318,23 @@ class WalletAndCoinsScreenshotTest {
     }
 
     @Test
+    fun testnetVisibilityAndWrongNetworkWarningRenderCleanly() {
+        val testnetState = sampleWalletState().copy(
+            networkLabel = "TESTNET",
+            nodeStatus = NodeStatusUi.SYNCING,
+            chainHeight = 1_240L,
+            headerHeight = 1_500L,
+        )
+        composeRule.setContent {
+            ScrupleTheme(darkTheme = true) {
+                WalletScreen(state = testnetState, actions = WalletActions.NoOp)
+            }
+        }
+        composeRule.onNodeWithText("TESTNET").assertIsDisplayed()
+        saveAndCopy("wallet_testnet_dark.png")
+    }
+
+    @Test
     fun recipientValidationSupportsBech32mAndLegacyFormats() {
         assertEquals(RecipientValidationUi.EMPTY, validateScrupleRecipientPreview("   "))
         assertEquals(

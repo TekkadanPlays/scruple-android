@@ -115,13 +115,21 @@ fun NodeScreen(
                 )
                 val network = state.activeProfile?.network
                 if (network != null) {
-                    val netTone = when (network) {
-                        NodeNetworkBadge.MAINNET -> StatusTone.PRIMARY
-                        NodeNetworkBadge.TESTNET -> StatusTone.WARNING
-                        NodeNetworkBadge.DEVNET -> StatusTone.INFO
-                    }
-                    StatusPill(text = network.label, tone = netTone)
+                    StatusPill(text = network.label, tone = networkTone(network))
                 }
+            }
+        }
+
+        // 0. 1-Tap Network Switcher (Mainnet | Testnet | Devnet)
+        item(key = "network_switcher") {
+            val activeNetwork = state.activeProfile?.network ?: NodeNetworkBadge.MAINNET
+            Column(verticalArrangement = Arrangement.spacedBy(ScrupleSpacing.xs)) {
+                SectionHeader(title = "Network")
+                SegmentedTabs(
+                    options = NodeNetworkBadge.entries.map { it.displayName },
+                    selectedIndex = activeNetwork.ordinal,
+                    onSelect = { idx -> actions.onSelectNetwork(NodeNetworkBadge.entries[idx]) },
+                )
             }
         }
 
@@ -1083,7 +1091,10 @@ private fun NodeProfileBottomSheet(
                                             style = MaterialTheme.typography.titleSmall,
                                             color = MaterialTheme.colorScheme.onSurface,
                                         )
-                                        StatusPill(text = profile.network.label, tone = StatusTone.MUTED)
+                                        StatusPill(
+                                            text = profile.network.label,
+                                            tone = networkTone(profile.network),
+                                        )
                                     }
                                     Text(
                                         text = profile.rpcUrl,
@@ -1141,7 +1152,7 @@ private fun NodeProfileBottomSheet(
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("Profile Name") },
-                    placeholder = { Text("Home Testnet Node") },
+                    placeholder = { Text("Home ${network.displayName} Node") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1150,7 +1161,7 @@ private fun NodeProfileBottomSheet(
                     value = rpcUrl,
                     onValueChange = { rpcUrl = it },
                     label = { Text("RPC Endpoint URL") },
-                    placeholder = { Text("https://node.home.arpa:28332") },
+                    placeholder = { Text("https://node.home.arpa:${network.defaultRpcPort}") },
                     singleLine = true,
                     textStyle = ScrupleTextStyles.monoData,
                     modifier = Modifier.fillMaxWidth(),
@@ -1171,9 +1182,15 @@ private fun NodeProfileBottomSheet(
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                 )
                 SegmentedTabs(
-                    options = NodeNetworkBadge.entries.map { it.label },
+                    options = NodeNetworkBadge.entries.map { it.displayName },
                     selectedIndex = network.ordinal,
-                    onSelect = { idx -> network = NodeNetworkBadge.entries[idx] },
+                    onSelect = { idx ->
+                        val nextNetwork = NodeNetworkBadge.entries[idx]
+                        if (nextNetwork != network) {
+                            rpcUrl = swapDefaultRpcPort(rpcUrl, network, nextNetwork)
+                            network = nextNetwork
+                        }
+                    },
                 )
 
                 if (!testConnectionResult.isNullOrBlank()) {
@@ -1294,6 +1311,29 @@ private fun AddPeerBottomSheet(
                 }
             }
         }
+    }
+}
+
+private fun networkTone(network: NodeNetworkBadge): StatusTone = when (network) {
+    NodeNetworkBadge.MAINNET -> StatusTone.PRIMARY
+    NodeNetworkBadge.TESTNET -> StatusTone.WARNING
+    NodeNetworkBadge.DEVNET -> StatusTone.INFO
+}
+
+internal fun swapDefaultRpcPort(
+    rpcUrl: String,
+    fromNetwork: NodeNetworkBadge,
+    toNetwork: NodeNetworkBadge,
+): String {
+    if (rpcUrl.isBlank() || fromNetwork.defaultRpcPort == toNetwork.defaultRpcPort) {
+        return rpcUrl
+    }
+    val oldPort = ":${fromNetwork.defaultRpcPort}"
+    val newPort = ":${toNetwork.defaultRpcPort}"
+    return when {
+        rpcUrl.endsWith(oldPort) -> rpcUrl.removeSuffix(oldPort) + newPort
+        rpcUrl.contains("$oldPort/") -> rpcUrl.replaceFirst("$oldPort/", "$newPort/")
+        else -> rpcUrl
     }
 }
 

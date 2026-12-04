@@ -929,4 +929,110 @@ class RepositoryIntegrationTest {
         assertNotEquals(initialPayout.address, rotatedPayout.address)
         assertNotNull(updatedWallet.keys.firstOrNull { it.index == 2L })
     }
+
+    // -----------------------------------------------------------------------
+    // 6. Testnet Default Seeding & Offline Network Switching (txsl1... + Stale Chain Reset)
+    // -----------------------------------------------------------------------
+
+    @Test
+    fun seedDefaultProfilesIncludesTestnetAndOfflineNetworkSwitchReencodesAndClearsStaleData() = runBlocking {
+        val backend = DeterministicFakeSqisign()
+        val container = createContainer(sqisignBackend = backend)
+        container.initialize(seedDefaultNodeIfEmpty = true)
+
+        // Both Mainnet (active default) and Testnet (127.0.0.1:28332) must be seeded out of the box.
+        val profiles = container.nodeManager.state.value.profiles
+        assertEquals(2, profiles.size)
+        val mainnetProfile = profiles.firstOrNull { it.network == NetworkType.MAINNET }
+        val testnetProfile = profiles.firstOrNull { it.network == NetworkType.TESTNET }
+        assertNotNull(mainnetProfile)
+        assertNotNull(testnetProfile)
+        assertEquals(mainnetProfile!!.id, container.nodeManager.state.value.activeProfile?.id)
+        assertEquals("http://127.0.0.1:28332", testnetProfile!!.rpcUrl)
+
+        // Create wallet and sync a real Mainnet UTXO + history + dsProof so stale state exists.
+        val created = container.walletRepository.createWallet(
+            name = "network-switch-wallet",
+            entropy32 = ByteArray(32) { (0x30 + it).toByte() },
+        ).getOrThrow()
+        val key0 = created.wallet.keys.first()
+        val utxoTxid = ByteArray(32) { 0x5A.toByte() }
+
+        mockServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val (id, method, params) = parseRpcRequest(request)
+                return when (method) {
+                    "info" -> rpcOk(
+                        id,
+                        """{"height":50,"header_height":50,"tip_hash":"${"cc".repeat(32)}","genesis_hash":"${NetworkParams.Mainnet.genesisHashHex()}","mempool_len":1,"mempool_bytes":400,"utxo_count":1,"pruned_below_height":0,"next_target_bits":"0x1e0fffff","peers":[],"connected_peers":0,"ban_count":0,"network":"mainnet","coinbase_maturity":24,"block_reward":100000000,"dust_floor":5000,"txindex":false,"clock_skew_warnings":0,"dsproof_count":1}""",
+                    )
+                    "utxos" -> {
+                        val queried = params?.get("addr_hashes")?.jsonArray?.map { it.jsonPrimitive.content.lowercase() }.orEmpty()
+                        if (key0.addrHashHex in queried) {
+                            rpcOk(
+                                id,
+                                """[{"outpoint":{"height":5,"tx_index":0,"out_index":0},"utxo":{"txid":${bytesToJsonIntArray(utxoTxid)},"output":{"addr_version":1,"addr_hash":${bytesToJsonIntArray(key0.addrHashBytes())},"amount":100000000},"is_coinbase":true},"mature":true}]""",
+                            )
+                        } else {
+                            rpcOk(id, "[]")
+                        }
+                    }
+                    "seen_addresses" -> rpcOk(id, """["${key0.addrHashHex}"]""")
+                    "address_history" -> rpcOk(
+                        id,
+                        """[{"txid":"${HexCodec.encode(utxoTxid)}","direction":"mined","amount":100000000,"fee":0,"block_height":5,"timestamp":1796256100,"confirmations":46,"coinbase":true,"wallet_outputs":[],"wallet_inputs":[],"external_outputs":[],"raw_hex":""}]""",
+                    )
+                    "mempool" -> rpcOk(
+                        id,
+                        """{"count":1,"bytes":400,"txs":[{"txid":"${"09".repeat(32)}","fee":2000,"bytes":400,"fee_per_byte":5.0,"inputs":1,"outputs":2}]}""",
+                    )
+                    "dsproofs" -> rpcOk(
+                        id,
+                        """[{"outpoint":"5:0:0","original_txid":"${"01".repeat(32)}","conflicting_txid":"${"02".repeat(32)}"}]""",
+                    )
+                    else -> rpcErr(id, -32601, "unknown RPC method: $method")
+                }
+            }
+        }
+        mockServer.start()
+
+        container.nodeManager.addOrUpdateProfile(
+            mainnetProfile.copy(rpcUrl = mockServer.url("/").toString().trimEnd('/')),
+            activate = true,
+        )
+        container.walletRepository.syncWallet(gapLimit = 1).getOrThrow()
+
+        val mainnetState = container.walletRepository.state.value
+        assertEquals(Network.MAINNET, mainnetState.activeNetwork)
+        assertEquals(24L, mainnetState.coinbaseMaturity)
+        assertEquals(100_000_000L, mainnetState.balance.spendable)
+        assertEquals(1, mainnetState.utxos.size)
+        assertEquals(1, mainnetState.history.size)
+        assertEquals(1, mainnetState.dsProofs.size)
+        assertTrue(mainnetState.addresses.all { it.bech32mAddress.startsWith("xsl1p") })
+
+        // Switch offline to the seeded Testnet profile (unreachable node) and invoke onNetworkChanged.
+        container.nodeManager.setActiveProfile(testnetProfile.id).getOrThrow()
+        val testnetState = container.walletRepository.onNetworkChanged(Network.TESTNET, clearChainData = true)
+
+        assertEquals(Network.TESTNET, testnetState.activeNetwork)
+        assertEquals(NetworkParams.Testnet.coinbaseMaturity, testnetState.coinbaseMaturity)
+        assertTrue(testnetState.utxos.isEmpty())
+        assertTrue(testnetState.history.isEmpty())
+        assertTrue(testnetState.dsProofs.isEmpty())
+        assertEquals(0L, testnetState.balance.total)
+        assertEquals(0L, testnetState.chainHeight)
+        assertTrue(testnetState.addresses.isNotEmpty())
+        assertTrue(testnetState.addresses.all { it.bech32mAddress.startsWith("txsl1p") })
+
+        // Mining payout address also immediately uses Testnet HRP even while offline.
+        val testnetPayout = container.walletRepository.peekUnusedMiningPayoutAddress().getOrThrow()
+        assertTrue(testnetPayout.displayAddress.startsWith("txsl1p"))
+
+        // Switching to Devnet re-encodes to dxsl1p... with Devnet maturity (2).
+        val devnetState = container.walletRepository.onNetworkChanged(Network.DEVNET, clearChainData = true)
+        assertEquals(Network.DEVNET, devnetState.activeNetwork)
+        assertEquals(NetworkParams.Devnet.coinbaseMaturity, devnetState.coinbaseMaturity)
+        assertTrue(devnetState.addresses.all { it.bech32mAddress.startsWith("dxsl1p") })
+    }
 }

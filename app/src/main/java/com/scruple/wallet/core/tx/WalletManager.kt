@@ -13,6 +13,7 @@ import com.scruple.wallet.core.model.RescanSummary
 import com.scruple.wallet.core.model.Transaction
 import com.scruple.wallet.core.model.TxDirection
 import com.scruple.wallet.core.model.TxHistoryEntry
+import com.scruple.wallet.core.model.UnconfirmedTxInfo
 import com.scruple.wallet.core.model.Utxo
 import com.scruple.wallet.core.model.WalletData
 import com.scruple.wallet.core.params.ScrupleConstants
@@ -402,14 +403,40 @@ object WalletManager {
         )
     }
 
-    /** Compute 5-part balance breakdown (spendable, frozen, immature, pending outgoing, count). */
+    /**
+     * Compute balance breakdown including confirmed spendable/frozen/immature/pending outgoing
+     * plus live unconfirmed mempool returning change & external incoming outputs.
+     */
     fun availableBalance(
         wallet: WalletData,
         utxos: Map<OutPoint, Utxo>,
         currentHeight: Long,
         coinbaseMaturity: Long,
+        unconfirmedTxs: List<UnconfirmedTxInfo> = emptyList(),
     ): BalanceBreakdown {
         val ownedHashes = wallet.keys.map { it.addrHashHex.lowercase() }.toHashSet()
+        val pendingOps = HashSet<OutPoint>(wallet.pendingSpent)
+        val seenUnconfirmedTxids = HashSet<String>()
+        var unconfirmedChange = 0L
+        var unconfirmedReceived = 0L
+        var unconfirmedTxCount = 0
+
+        for (tx in unconfirmedTxs) {
+            val normalizedId = tx.txidHex.trim().lowercase()
+            if (normalizedId.isNotEmpty() && !seenUnconfirmedTxids.add(normalizedId)) continue
+            unconfirmedTxCount++
+            pendingOps.addAll(tx.walletInputs)
+            val outTotal = tx.walletOutputTotal.coerceAtLeast(0L)
+            when (tx.direction.trim().lowercase()) {
+                "sent", "self" -> {
+                    unconfirmedChange = FeeEstimator.saturatingAddU64(unconfirmedChange, outTotal)
+                }
+                "received" -> {
+                    unconfirmedReceived = FeeEstimator.saturatingAddU64(unconfirmedReceived, outTotal)
+                }
+            }
+        }
+
         val nextH = currentHeight + 1L
         var spendable = 0L
         var frozen = 0L
@@ -422,7 +449,7 @@ object WalletManager {
             if (hHex !in ownedHashes) continue
             count++
             when {
-                op in wallet.pendingSpent -> pendingOut = FeeEstimator.saturatingAddU64(pendingOut, u.output.amount)
+                op in pendingOps -> pendingOut = FeeEstimator.saturatingAddU64(pendingOut, u.output.amount)
                 u.isCoinbase && nextH < op.height + coinbaseMaturity ->
                     immature = FeeEstimator.saturatingAddU64(immature, u.output.amount)
                 op in wallet.frozenOutpoints -> frozen = FeeEstimator.saturatingAddU64(frozen, u.output.amount)
@@ -435,6 +462,9 @@ object WalletManager {
             immature = immature,
             pendingOutgoing = pendingOut,
             utxoCount = count,
+            unconfirmedChange = unconfirmedChange,
+            unconfirmedReceived = unconfirmedReceived,
+            unconfirmedTxCount = unconfirmedTxCount,
         )
     }
 

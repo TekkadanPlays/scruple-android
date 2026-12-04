@@ -613,6 +613,114 @@ class MainViewModelTest {
         }
     }
 
+    @Test
+    fun unconfirmedChangeIncomingAndMempoolActivityPropagateToUiStates() = runBlocking {
+        val walletAddrHash = AtomicReference<String?>(null)
+        val mempoolReceivedTxid = "99".repeat(32)
+        val broadcastTxid = AtomicReference<String?>(null)
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val bodyJson = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
+                val method = bodyJson["method"]!!.jsonPrimitive.content
+                val h = walletAddrHash.get() ?: "aa".repeat(32)
+                return when (method) {
+                    "info" -> okJson(
+                        """{"height":50,"header_height":50,"tip_hash":"${"aa".repeat(32)}","genesis_hash":"a87510c9982f68cadc8afadd628eee851bc7ac21fb4907363bf01b583699f34b","mempool_len":1,"mempool_bytes":341,"utxo_count":1,"pruned_below_height":0,"next_target_bits":"0x1f0fffff","peers":[],"connected_peers":0,"ban_count":0,"network":"testnet","coinbase_maturity":6,"block_reward":100000000,"dust_floor":5000,"txindex":true,"clock_skew_warnings":0,"dsproof_count":0}"""
+                    )
+                    "utxos" -> {
+                        val ints = HexCodec.decodeStrict(h).joinToString(",") { (it.toInt() and 0xFF).toString() }
+                        val txidInts = List(32) { 5 }.joinToString(",")
+                        okJson(
+                            """[{"outpoint":{"height":10,"tx_index":0,"out_index":0},"utxo":{"txid":[$txidInts],"output":{"addr_version":1,"addr_hash":[$ints],"amount":1000000000},"is_coinbase":false},"mature":true}]"""
+                        )
+                    }
+                    "address_history" -> {
+                        // 1 incoming unconfirmed mempool payment (+2.5 XSL) + 6 confirmed historical txs
+                        val confirmedItems = (1..6).joinToString(",") { idx ->
+                            """{"txid":"${"%064x".format(idx)}","direction":"received","amount":100000000,"fee":341,"block_height":${40 - idx},"timestamp":${1796260000 - idx * 300},"confirmations":${10 + idx},"coinbase":false,"wallet_outputs":[{"out_index":0,"addr_hash":"$h","amount":100000000}],"wallet_inputs":[],"external_outputs":[],"raw_hex":""}"""
+                        }
+                        val mempoolIncoming =
+                            """{"txid":"$mempoolReceivedTxid","direction":"received","amount":250000000,"fee":341,"block_height":null,"timestamp":null,"confirmations":0,"coinbase":false,"wallet_outputs":[{"out_index":0,"addr_hash":"$h","amount":250000000}],"wallet_inputs":[],"external_outputs":[],"raw_hex":""}"""
+                        // Intentionally place confirmed items first in JSON to verify MainViewModel partitions unconfirmed strictly to top!
+                        okJson("[$confirmedItems,$mempoolIncoming]")
+                    }
+                    "seen_addresses", "peers", "ban_list", "dsproofs" -> okJson("[]")
+                    "mempool" -> okJson("""{"count":1,"bytes":341,"txs":[{"txid":"$mempoolReceivedTxid","fee":341,"bytes":341,"fee_per_byte":1.0,"inputs":1,"outputs":2}]}""")
+                    "get_headers" -> okJson("""{"tip_height":50,"headers":[]}""")
+                    "submit_tx" -> {
+                        val txHex = bodyJson["params"]!!.jsonObject["tx_hex"]!!.jsonPrimitive.content
+                        val tx = com.scruple.wallet.core.model.Transaction.fromBytes(HexCodec.decodeStrict(txHex))
+                        val idHex = HexCodec.encode(tx.txid())
+                        broadcastTxid.set(idHex)
+                        okJson("""{"txid":"$idHex","fee":682,"bytes":${txHex.length / 2},"fast_fluff":false}""")
+                    }
+                    else -> okJson("{}")
+                }
+            }
+        }
+
+        val (container, vm) = createContainer()
+        container.initialize(seedDefaultNodeIfEmpty = false)
+        vm.nodeActions.onSaveProfile(
+            NodeProfileDraft(
+                name = "Testnet Mempool Mock",
+                rpcUrl = server.url("/").toString(),
+                cookieToken = "tok",
+                network = NodeNetworkBadge.TESTNET,
+            ),
+        )
+        waitUntil { vm.nodeUiState.value.connectionStatus == NodeConnectionBadge.CONNECTED }
+
+        container.walletRepository.createWallet(name = "mempool-wallet", passphrase = null).getOrThrow()
+        walletAddrHash.set(container.walletRepository.state.value.activeWallet!!.keys.first().addrHashHex)
+        container.walletRepository.syncWallet().getOrThrow()
+
+        // 1. Incoming unconfirmed payment propagates to balance + sits strictly at top of Recent & Coins Activity
+        waitUntil {
+            vm.walletUiState.value.balance.unconfirmedReceivedGrains == 250_000_000L &&
+                vm.walletUiState.value.recentActivity.firstOrNull()?.txidHex == mempoolReceivedTxid
+        }
+        assertFalse(vm.walletUiState.value.recentActivity.first().confirmed)
+        assertEquals(mempoolReceivedTxid, vm.coinsUiState.value.activityRows.first().txidHex)
+        assertEquals(1, vm.walletUiState.value.balance.unconfirmedTxCount)
+
+        // 2. Spend 1.0 XSL from the 10.0 XSL UTXO -> returning ~8.999 XSL change immediately appears!
+        val recipient = AddressCodec.formatBech32m(
+            Network.TESTNET,
+            ScrupleConstants.ADDR_VERSION_SQISIGN_L1,
+            ByteArray(32) { 0x77 },
+        )
+        vm.walletActions.onOpenSheet(WalletSheetMode.SEND)
+        vm.walletActions.onSendRecipientChanged(recipient)
+        vm.walletActions.onSendAmountChanged("1.0")
+        waitUntil { vm.walletUiState.value.sendState.canReview }
+        vm.walletActions.onSendReviewClicked()
+        vm.walletActions.onSendBroadcastConfirmed()
+
+        waitUntil {
+            broadcastTxid.get() != null &&
+                vm.walletUiState.value.balance.unconfirmedChangeGrains > 800_000_000L &&
+                vm.walletUiState.value.balance.unconfirmedTxCount == 2
+        }
+        val bal = vm.walletUiState.value.balance
+        assertEquals(250_000_000L, bal.unconfirmedReceivedGrains)
+        assertEquals(bal.unconfirmedChangeGrains + bal.unconfirmedReceivedGrains, bal.unconfirmedIncomingGrains)
+        assertEquals(bal.spendableGrains + bal.unconfirmedIncomingGrains, bal.estimatedAfterConfirmGrains)
+
+        // Both unconfirmed rows MUST sit strictly above all confirmed rows in BOTH Wallet recentActivity and Coins activityRows!
+        val recent = vm.walletUiState.value.recentActivity
+        assertTrue(recent.size >= 2)
+        assertFalse(recent[0].confirmed)
+        assertFalse(recent[1].confirmed)
+        assertTrue(recent.drop(2).all { it.confirmed })
+
+        val allRows = vm.coinsUiState.value.activityRows
+        assertFalse(allRows[0].confirmed)
+        assertFalse(allRows[1].confirmed)
+        assertTrue(allRows.drop(2).all { it.confirmed })
+    }
+
     private fun okJson(resultJson: String): MockResponse =
         MockResponse()
             .setResponseCode(200)

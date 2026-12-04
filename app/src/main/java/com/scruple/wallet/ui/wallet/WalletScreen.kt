@@ -525,10 +525,19 @@ private fun WalletBalanceHeroCard(
                     style = MaterialTheme.typography.bodySmall.tabular(),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+
+                if (balance.unconfirmedIncomingGrains > 0L) {
+                    Text(
+                        text = "Est. after confirm: ℈${formatGrainsToXsl(balance.estimatedAfterConfirmGrains)} XSL",
+                        style = MaterialTheme.typography.bodySmall.tabular().copy(fontWeight = FontWeight.Medium),
+                        color = semantic.warning,
+                    )
+                }
             }
 
-            // Conditional breakdown chips (Frozen / Immature / Pending Out)
-            val hasBreakdown = balance.frozenCount > 0 ||
+            // Conditional breakdown chips (Unconfirmed Change / Incoming / Immature / Frozen / Pending Out)
+            val hasBreakdown = balance.unconfirmedIncomingGrains > 0L ||
+                balance.frozenCount > 0 ||
                 balance.immatureGrains > 0L ||
                 balance.pendingOutgoingGrains > 0L
             if (hasBreakdown) {
@@ -539,6 +548,20 @@ private fun WalletBalanceHeroCard(
                     horizontalArrangement = Arrangement.spacedBy(ScrupleSpacing.sm),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (balance.unconfirmedChangeGrains > 0L) {
+                        StatusPill(
+                            text = "Change +℈${formatGrainsToXsl(balance.unconfirmedChangeGrains)} (unconfirmed)",
+                            tone = StatusTone.WARNING,
+                            icon = Icons.Outlined.Schedule,
+                        )
+                    }
+                    if (balance.unconfirmedReceivedGrains > 0L) {
+                        StatusPill(
+                            text = "Incoming +℈${formatGrainsToXsl(balance.unconfirmedReceivedGrains)} (unconfirmed)",
+                            tone = StatusTone.POSITIVE,
+                            icon = Icons.Outlined.Schedule,
+                        )
+                    }
                     if (balance.immatureGrains > 0L) {
                         StatusPill(
                             text = "Immature ℈${formatGrainsToXsl(balance.immatureGrains)}",
@@ -737,25 +760,37 @@ fun WalletActivityListRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val statusText = when {
-                !row.confirmed -> {
-                    val ts = row.timestampLabel.trim()
-                    if (ts.isEmpty() || ts.equals("Pending", ignoreCase = true)) {
-                        "Pending · mempool"
-                    } else {
-                        "$ts · Pending"
-                    }
+            if (!row.confirmed) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    StatusPill(
+                        text = "Unconfirmed",
+                        tone = StatusTone.WARNING,
+                        leadingDot = true,
+                    )
+                    Text(
+                        text = "0 conf",
+                        style = MaterialTheme.typography.bodySmall.tabular(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
                 }
-                row.blockHeight != null -> "${row.timestampLabel} · #${formatGrainsCount(row.blockHeight)}"
-                else -> "${row.timestampLabel} · Confirmed"
+            } else {
+                val statusText = if (row.blockHeight != null) {
+                    "${row.timestampLabel} · #${formatGrainsCount(row.blockHeight)}"
+                } else {
+                    "${row.timestampLabel} · Confirmed"
+                }
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodySmall.tabular(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            Text(
-                text = statusText,
-                style = MaterialTheme.typography.bodySmall.tabular(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
 
         Column(

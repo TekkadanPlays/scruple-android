@@ -775,14 +775,26 @@ data class TxBuildPreview(
     val outputCount: Int,
 )
 
+data class UnconfirmedTxInfo(
+    val txidHex: String,
+    val direction: String,
+    val walletInputs: List<OutPoint>,
+    val walletOutputTotal: Long,
+)
+
 data class BalanceBreakdown(
     val spendable: Long = 0L,
     val frozen: Long = 0L,
     val immature: Long = 0L,
     val pendingOutgoing: Long = 0L,
     val utxoCount: Int = 0,
+    val unconfirmedChange: Long = 0L,
+    val unconfirmedReceived: Long = 0L,
+    val unconfirmedTxCount: Int = 0,
 ) {
     val total: Long get() = spendable + frozen + immature + pendingOutgoing
+    val unconfirmedIncoming: Long get() = unconfirmedChange + unconfirmedReceived
+    val estimatedAfterConfirm: Long get() = spendable + unconfirmedIncoming
 }
 
 data class RescanSummary(

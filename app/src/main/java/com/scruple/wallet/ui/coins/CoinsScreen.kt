@@ -1218,17 +1218,24 @@ private fun TxDetailSheet(
                         style = MaterialTheme.typography.headlineMedium,
                         colorOverride = detail.kind.tone.resolveColor(),
                     )
-                    val blockLabel = when {
-                        detail.blockHeight != null ->
+                    if (!detail.confirmed) {
+                        StatusPill(
+                            text = "Unconfirmed · Mempool (0 conf)",
+                            tone = StatusTone.WARNING,
+                            leadingDot = true,
+                        )
+                    } else {
+                        val blockLabel = if (detail.blockHeight != null) {
                             "Block #${formatGrainsCount(detail.blockHeight)} · ${detail.confirmations} confs · ${detail.timestampLabel}"
-                        detail.confirmed -> "Confirmed (pruned) · ${detail.timestampLabel}"
-                        else -> "Unconfirmed (mempool)"
+                        } else {
+                            "Confirmed (pruned) · ${detail.timestampLabel}"
+                        }
+                        Text(
+                            text = blockLabel,
+                            style = MaterialTheme.typography.bodySmall.tabular(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
-                    Text(
-                        text = blockLabel,
-                        style = MaterialTheme.typography.bodySmall.tabular(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
             }
 
@@ -1318,7 +1325,12 @@ private fun TxDetailSheet(
                 IoListCard(items = detail.walletInputs)
             }
             if (detail.walletOutputs.isNotEmpty()) {
-                SectionHeader(title = "Wallet Outputs (${detail.walletOutputs.size})")
+                val outputsTitle = if (detail.kind == WalletHistoryKind.SENT) {
+                    "Returning Change / Wallet Outputs (${detail.walletOutputs.size})"
+                } else {
+                    "Wallet Outputs (${detail.walletOutputs.size})"
+                }
+                SectionHeader(title = outputsTitle)
                 IoListCard(items = detail.walletOutputs)
             }
             if (detail.externalOutputs.isNotEmpty()) {

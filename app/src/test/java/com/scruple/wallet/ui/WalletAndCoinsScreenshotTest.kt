@@ -393,6 +393,55 @@ class WalletAndCoinsScreenshotTest {
     }
 
     @Test
+    fun renderWalletWithUnconfirmedMempoolChangeAndIncomingScreenshot() {
+        val unconfirmedState = sampleWalletState().copy(
+            networkLabel = "TESTNET",
+            balance = BalanceBreakdownUi(
+                spendableGrains = 200_000_000L,
+                pendingOutgoingGrains = 1_000_000_000L,
+                unconfirmedChangeGrains = 899_965_900L,
+                unconfirmedReceivedGrains = 250_000_000L,
+                unconfirmedTxCount = 2,
+                utxoCount = 3,
+            ),
+            recentActivity = listOf(
+                WalletActivityRowUi(
+                    txidHex = "aa11bb22cc33dd44ee55ff6600112233445566778899aabbccddeeff00112233",
+                    kind = WalletHistoryKind.SENT,
+                    netAmountGrains = -100_034_100L,
+                    feeGrains = 34_100L,
+                    timestampLabel = "Pending",
+                    confirmed = false,
+                    blockHeight = null,
+                    confirmations = 0L,
+                    label = "Sent to peer",
+                ),
+                WalletActivityRowUi(
+                    txidHex = "bb22cc33dd44ee55ff6600112233445566778899aabbccddeeff001122334455",
+                    kind = WalletHistoryKind.RECEIVED,
+                    netAmountGrains = 250_000_000L,
+                    feeGrains = 341L,
+                    timestampLabel = "Pending",
+                    confirmed = false,
+                    blockHeight = null,
+                    confirmations = 0L,
+                    label = "Incoming payment",
+                ),
+            ) + sampleActivityRows().filter { it.confirmed },
+        )
+        composeRule.setContent {
+            ScrupleTheme(darkTheme = true) {
+                WalletScreen(state = unconfirmedState, actions = WalletActions.NoOp)
+            }
+        }
+        composeRule.onNodeWithText("Est. after confirm: ℈13.499659 XSL").assertIsDisplayed()
+        composeRule.onNodeWithText("Change +℈8.999659 (unconfirmed)").assertIsDisplayed()
+        composeRule.onNodeWithText("Incoming +℈2.5 (unconfirmed)").assertIsDisplayed()
+        composeRule.onNodeWithText("Sent to peer").assertIsDisplayed()
+        saveAndCopy("wallet_unconfirmed_dark.png")
+    }
+
+    @Test
     fun recipientValidationSupportsBech32mAndLegacyFormats() {
         assertEquals(RecipientValidationUi.EMPTY, validateScrupleRecipientPreview("   "))
         assertEquals(

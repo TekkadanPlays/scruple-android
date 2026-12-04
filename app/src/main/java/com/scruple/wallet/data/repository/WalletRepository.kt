@@ -17,6 +17,7 @@ import com.scruple.wallet.core.model.Transaction
 import com.scruple.wallet.core.model.TxBuildPreview
 import com.scruple.wallet.core.model.TxBump
 import com.scruple.wallet.core.model.TxOutput
+import com.scruple.wallet.core.model.UnconfirmedTxInfo
 import com.scruple.wallet.core.model.Utxo
 import com.scruple.wallet.core.model.WalletData
 import com.scruple.wallet.core.params.Network
@@ -37,10 +38,14 @@ import com.scruple.wallet.miner.PayoutAddress
 import com.scruple.wallet.network.dto.AddressHistoryEntryDto
 import com.scruple.wallet.network.dto.BumpTxResultDto
 import com.scruple.wallet.network.dto.DoubleSpendProofDto
+import com.scruple.wallet.network.dto.HistoryInputDto
+import com.scruple.wallet.network.dto.HistoryOutputDto
+import com.scruple.wallet.network.dto.MempoolSummaryDto
 import com.scruple.wallet.network.dto.OutPointDto
 import com.scruple.wallet.network.dto.OutputDto
 import com.scruple.wallet.network.dto.SpendableUtxoDto
 import com.scruple.wallet.network.dto.SubmitTxResultDto
+import com.scruple.wallet.network.dto.TxDetailDto
 import com.scruple.wallet.network.dto.UtxoDto
 import com.scruple.wallet.network.node.FeeRateTiers
 import com.scruple.wallet.network.node.NodeManager
@@ -144,6 +149,9 @@ class WalletRepository(
     /** Lowercase 64-hex address hashes known to have been seen on-chain or holding live UTXOs. */
     private val knownUsedHashes = LinkedHashSet<String>()
 
+    /** Bounded cache of decoded mempool transactions for fallback `get_tx` scanning. */
+    private val mempoolTxCache = LinkedHashMap<String, TxDetailDto>()
+
     // -----------------------------------------------------------------------
     // Lifecycle & Multi-Wallet Management
     // -----------------------------------------------------------------------
@@ -245,10 +253,11 @@ class WalletRepository(
 
         if (shouldClear) {
             knownUsedHashes.clear()
+            mempoolTxCache.clear()
         }
 
         val nextUtxos = if (shouldClear) emptyList() else cur.utxos
-        val nextHistory = if (shouldClear) emptyList() else cur.history
+        val baseHistory = if (shouldClear) emptyList() else cur.history
         val nextDsProofs = if (shouldClear) emptyList() else cur.dsProofs
         val nextFeePresets = if (shouldClear) FeeRatePresets() else cur.feePresets
         val nextHeight = if (shouldClear) 0L else cur.chainHeight
@@ -256,12 +265,19 @@ class WalletRepository(
 
         val wallet = unlockedSession?.wallet
         val utxoMap = nextUtxos.associate { it.outpoint to it.utxo }
+        val nextHistory = if (wallet != null && !shouldClear) {
+            mergeLocalPendingIntoHistory(wallet, utxoMap, baseHistory)
+        } else {
+            baseHistory
+        }
+        val unconfirmedTxs = extractUnconfirmedTxs(nextHistory)
         val nextBalance = if (wallet != null) {
             WalletManager.availableBalance(
                 wallet = wallet,
                 utxos = utxoMap,
                 currentHeight = nextHeight,
                 coinbaseMaturity = maturity,
+                unconfirmedTxs = unconfirmedTxs,
             )
         } else {
             BalanceBreakdown()
@@ -440,6 +456,7 @@ class WalletRepository(
         val wallets = _state.value.wallets
         clearSessionLocked()
         knownUsedHashes.clear()
+        mempoolTxCache.clear()
         val network = resolveActiveNetwork()
         _state.value = WalletRepoState(
             wallets = wallets,
@@ -550,33 +567,46 @@ class WalletRepository(
                 gapLimit = gapLimit.coerceAtLeast(1),
             )
 
+            val mempool = rpc.getMempool().getOrNull()
+            if (mempool != null) {
+                val activeMempoolIds = mempool.txs.map { it.txid.lowercase() }.toHashSet()
+                mempoolTxCache.keys.retainAll(activeMempoolIds)
+            }
+
+            val utxoMap = rescan.utxos.associate { it.outpoint to it.utxo }
             val allAddrHexes = rescan.wallet.keys.map { it.addrHashHex.lowercase() }.distinct()
-            val history = if (allAddrHexes.isNotEmpty()) {
-                rpc.getAddressHistory(
+            val rpcHistory = if (allAddrHexes.isNotEmpty()) {
+                val historyRes = rpc.getAddressHistory(
                     addrHashes = allAddrHexes,
                     includeMempool = true,
                     limit = historyLimit,
                     offset = 0,
-                ).getOrDefault(emptyList())
+                )
+                historyRes.getOrElse {
+                    fallbackMempoolHistoryFromGetTx(
+                        rpc = rpc,
+                        mempool = mempool,
+                        wallet = rescan.wallet,
+                        utxoMap = utxoMap,
+                    )
+                }
             } else {
                 emptyList()
             }
 
-            val mempool = rpc.getMempool().getOrNull()
             val feePresets = mempool?.let { FeeRateTiers.fromMempool(it).toCore() }
                 ?: nodeManager.state.value.feeTiers.toCore()
             val dsProofs = rpc.getDsProofs().getOrDefault(nodeManager.state.value.dsProofs)
 
-            val confirmedTxids = history
+            val confirmedTxids = rpcHistory
                 .filter { it.blockHeight != null && it.confirmations > 0L }
                 .map { it.txid.lowercase() }
                 .toHashSet()
-            val mempoolTxids = history
+            val mempoolTxids = rpcHistory
                 .filter { it.blockHeight == null }
                 .map { it.txid.lowercase() }
                 .toHashSet()
 
-            val utxoMap = rescan.utxos.associate { it.outpoint to it.utxo }
             val reconciledWallet = WalletManager.reconcileWithUtxos(
                 wallet = rescan.wallet,
                 utxos = utxoMap,
@@ -599,11 +629,19 @@ class WalletRepository(
             knownUsedHashes.clear()
             knownUsedHashes.addAll(rescan.usedHashes)
 
+            val mergedHistory = mergeLocalPendingIntoHistory(
+                wallet = reconciledWallet,
+                utxos = utxoMap,
+                baseHistory = rpcHistory,
+            )
+            val unconfirmedTxs = extractUnconfirmedTxs(mergedHistory)
+
             val balance = WalletManager.availableBalance(
                 wallet = reconciledWallet,
                 utxos = utxoMap,
                 currentHeight = chainInfo.height,
                 coinbaseMaturity = maturity,
+                unconfirmedTxs = unconfirmedTxs,
             )
             val addresses = buildAddressInfoList(
                 wallet = reconciledWallet,
@@ -624,7 +662,7 @@ class WalletRepository(
                     coinbaseMaturity = maturity,
                     utxos = rescan.utxos,
                     balance = balance,
-                    history = history,
+                    history = mergedHistory,
                     addresses = addresses,
                     feePresets = feePresets,
                     dsProofs = dsProofs,
@@ -1332,11 +1370,28 @@ class WalletRepository(
         val maturity = resolveCoinbaseMaturity(network)
         val height = nodeManager.state.value.chainInfo?.height ?: cur.chainHeight
         val utxoMap = cur.utxos.associate { it.outpoint to it.utxo }
+        val prunedBaseHistory = cur.history.filterNot { entry ->
+            val id = entry.txid.lowercase()
+            entry.blockHeight == null && (
+                session.wallet.txStatuses[id]?.startsWith("replaced:") == true ||
+                    session.wallet.txStatuses[id] == "dropped_reorg" ||
+                    (session.wallet.pendingSpent.isEmpty() &&
+                        session.wallet.pendingTxRaw.isEmpty() &&
+                        !entry.direction.equals("received", ignoreCase = true))
+                )
+        }
+        val mergedHistory = mergeLocalPendingIntoHistory(
+            wallet = session.wallet,
+            utxos = utxoMap,
+            baseHistory = prunedBaseHistory,
+        )
+        val unconfirmedTxs = extractUnconfirmedTxs(mergedHistory)
         val balance = WalletManager.availableBalance(
             wallet = session.wallet,
             utxos = utxoMap,
             currentHeight = height,
             coinbaseMaturity = maturity,
+            unconfirmedTxs = unconfirmedTxs,
         )
         val addresses = buildAddressInfoList(
             wallet = session.wallet,
@@ -1353,6 +1408,7 @@ class WalletRepository(
             chainHeight = height,
             coinbaseMaturity = maturity,
             balance = balance,
+            history = mergedHistory,
             addresses = addresses,
             feePresets = nodeManager.state.value.feeTiers.toCore(),
             dsProofs = nodeManager.state.value.dsProofs,
@@ -1371,11 +1427,18 @@ class WalletRepository(
         val maturity = resolveCoinbaseMaturity(network)
         val height = nodeManager.state.value.chainInfo?.height ?: 0L
         val utxoMap = utxos.associate { it.outpoint to it.utxo }
+        val mergedHistory = mergeLocalPendingIntoHistory(
+            wallet = session.wallet,
+            utxos = utxoMap,
+            baseHistory = history,
+        )
+        val unconfirmedTxs = extractUnconfirmedTxs(mergedHistory)
         val balance = WalletManager.availableBalance(
             wallet = session.wallet,
             utxos = utxoMap,
             currentHeight = height,
             coinbaseMaturity = maturity,
+            unconfirmedTxs = unconfirmedTxs,
         )
         val addresses = buildAddressInfoList(
             wallet = session.wallet,
@@ -1394,7 +1457,7 @@ class WalletRepository(
             coinbaseMaturity = maturity,
             utxos = utxos,
             balance = balance,
-            history = history,
+            history = mergedHistory,
             addresses = addresses,
             feePresets = nodeManager.state.value.feeTiers.toCore(),
             dsProofs = nodeManager.state.value.dsProofs,
@@ -1402,6 +1465,228 @@ class WalletRepository(
             lastSyncedEpochMs = _state.value.lastSyncedEpochMs,
             lastError = lastError,
         )
+    }
+
+    private suspend fun fallbackMempoolHistoryFromGetTx(
+        rpc: ScrupleRpcApi,
+        mempool: MempoolSummaryDto?,
+        wallet: WalletData,
+        utxoMap: Map<OutPoint, Utxo>,
+    ): List<AddressHistoryEntryDto> {
+        val txs = mempool?.txs.orEmpty()
+        if (txs.isEmpty()) return emptyList()
+
+        val ownedHashes = wallet.keys.map { it.addrHashHex.lowercase() }.toHashSet()
+        if (ownedHashes.isEmpty()) return emptyList()
+
+        val out = ArrayList<AddressHistoryEntryDto>()
+        var uncachedFetches = 0
+        for (entry in txs) {
+            val txidLower = entry.txid.trim().lowercase()
+            if (txidLower.isEmpty()) continue
+            val detail = mempoolTxCache[txidLower] ?: run {
+                if (uncachedFetches >= MAX_UNCACHED_MEMPOOL_GET_TX) return@run null
+                uncachedFetches++
+                rpc.getTx(txidLower).getOrNull()?.also { fetched ->
+                    mempoolTxCache[txidLower] = fetched
+                }
+            } ?: continue
+
+            txDetailToUnconfirmedHistoryEntry(detail, ownedHashes, utxoMap)?.let { out.add(it) }
+        }
+        return out
+    }
+
+    private fun txDetailToUnconfirmedHistoryEntry(
+        detail: TxDetailDto,
+        ownedHashes: Set<String>,
+        utxoMap: Map<OutPoint, Utxo>,
+    ): AddressHistoryEntryDto? {
+        val walletInputs = ArrayList<HistoryInputDto>()
+        var walletInSum = 0L
+        for (inp in detail.inputs) {
+            val op = OutPoint(inp.height, inp.txIndex, inp.outIndex)
+            val resolvedHash = inp.addrHash?.lowercase()
+                ?: utxoMap[op]?.output?.addrHash?.let { HexCodec.encode(it) }
+            val resolvedAmt = inp.amount ?: utxoMap[op]?.output?.amount ?: 0L
+            if (resolvedHash != null && resolvedHash in ownedHashes) {
+                walletInSum = FeeEstimator.saturatingAddU64(walletInSum, resolvedAmt)
+                walletInputs.add(
+                    HistoryInputDto(
+                        outpoint = OutPointDto(inp.height, inp.txIndex, inp.outIndex),
+                        addrHash = resolvedHash,
+                        amount = resolvedAmt,
+                    ),
+                )
+            }
+        }
+
+        val walletOutputs = ArrayList<HistoryOutputDto>()
+        val externalOutputs = ArrayList<HistoryOutputDto>()
+        var walletOutSum = 0L
+        var externalOutSum = 0L
+        for (o in detail.outputs) {
+            val hLower = o.addrHash.lowercase()
+            val item = HistoryOutputDto(outIndex = o.index, addrHash = hLower, amount = o.amount)
+            if (hLower in ownedHashes) {
+                walletOutSum = FeeEstimator.saturatingAddU64(walletOutSum, o.amount)
+                walletOutputs.add(item)
+            } else {
+                externalOutSum = FeeEstimator.saturatingAddU64(externalOutSum, o.amount)
+                externalOutputs.add(item)
+            }
+        }
+
+        if (walletInputs.isEmpty() && walletOutputs.isEmpty()) return null
+
+        val direction = when {
+            walletInputs.isEmpty() -> "received"
+            externalOutputs.isNotEmpty() -> "sent"
+            else -> "self"
+        }
+        val displayAmount = when (direction) {
+            "received" -> walletOutSum
+            "sent" -> externalOutSum
+            else -> walletOutSum
+        }
+        val fee = detail.fee ?: (walletInSum - walletOutSum - externalOutSum).coerceAtLeast(0L)
+        return AddressHistoryEntryDto(
+            txid = detail.txid.lowercase(),
+            direction = direction,
+            amount = displayAmount,
+            fee = fee,
+            blockHeight = null,
+            timestamp = detail.timestamp,
+            confirmations = 0L,
+            coinbase = detail.isCoinbase,
+            walletOutputs = walletOutputs,
+            walletInputs = walletInputs,
+            externalOutputs = externalOutputs,
+            rawHex = detail.rawHex,
+        )
+    }
+
+    internal fun mergeLocalPendingIntoHistory(
+        wallet: WalletData,
+        utxos: Map<OutPoint, Utxo>,
+        baseHistory: List<AddressHistoryEntryDto>,
+    ): List<AddressHistoryEntryDto> {
+        val filteredBase = baseHistory.filterNot { entry ->
+            val id = entry.txid.lowercase()
+            entry.blockHeight == null && (
+                wallet.txStatuses[id]?.startsWith("replaced:") == true ||
+                    wallet.txStatuses[id] == "dropped_reorg"
+                )
+        }
+        if (wallet.pendingTxRaw.isEmpty()) return filteredBase
+
+        val ownedHashes = wallet.keys.map { it.addrHashHex.lowercase() }.toHashSet()
+        if (ownedHashes.isEmpty()) return filteredBase
+
+        val existingTxids = filteredBase.map { it.txid.lowercase() }.toHashSet()
+        val localByTxid = wallet.txHistory.associateBy { it.txidHex.lowercase() }
+        val syntheticRows = ArrayList<AddressHistoryEntryDto>()
+
+        for ((rawTxid, rawHex) in wallet.pendingTxRaw) {
+            val txidLower = rawTxid.trim().lowercase()
+            if (txidLower.isEmpty() || txidLower in existingTxids) continue
+            val status = wallet.txStatuses[txidLower]
+            if (status != null && (status.startsWith("replaced:") || status == "dropped_reorg")) {
+                continue
+            }
+            val localEntry = localByTxid[txidLower]
+            if (localEntry?.confirmed == true) continue
+
+            val tx = runCatching { Transaction.fromBytes(HexCodec.decodeStrict(rawHex)) }.getOrNull()
+                ?: continue
+
+            val walletInputs = ArrayList<HistoryInputDto>(tx.inputs.size)
+            var walletInSum = 0L
+            for (op in tx.inputs) {
+                val u = utxos[op] ?: continue
+                val hLower = HexCodec.encode(u.output.addrHash)
+                if (hLower in ownedHashes) {
+                    walletInSum = FeeEstimator.saturatingAddU64(walletInSum, u.output.amount)
+                    walletInputs.add(
+                        HistoryInputDto(
+                            outpoint = OutPointDto(op.height, op.txIndex, op.outIndex),
+                            addrHash = hLower,
+                            amount = u.output.amount,
+                        ),
+                    )
+                }
+            }
+
+            val walletOutputs = ArrayList<HistoryOutputDto>()
+            val externalOutputs = ArrayList<HistoryOutputDto>()
+            var walletOutSum = 0L
+            var externalOutSum = 0L
+            tx.outputs.forEachIndexed { idx, out ->
+                val hLower = HexCodec.encode(out.addrHash)
+                val item = HistoryOutputDto(outIndex = idx, addrHash = hLower, amount = out.amount)
+                if (hLower in ownedHashes) {
+                    walletOutSum = FeeEstimator.saturatingAddU64(walletOutSum, out.amount)
+                    walletOutputs.add(item)
+                } else {
+                    externalOutSum = FeeEstimator.saturatingAddU64(externalOutSum, out.amount)
+                    externalOutputs.add(item)
+                }
+            }
+
+            val direction = when {
+                walletInputs.isEmpty() && localEntry == null -> "received"
+                externalOutputs.isNotEmpty() -> "sent"
+                else -> "self"
+            }
+            val fee = localEntry?.fee ?: (walletInSum - walletOutSum - externalOutSum).coerceAtLeast(0L)
+            val displayAmount = when (direction) {
+                "received" -> walletOutSum
+                "sent" -> externalOutSum.takeIf { it > 0L } ?: (localEntry?.amount ?: 0L)
+                else -> walletOutSum
+            }
+
+            syntheticRows.add(
+                AddressHistoryEntryDto(
+                    txid = txidLower,
+                    direction = direction,
+                    amount = displayAmount,
+                    fee = fee,
+                    blockHeight = null,
+                    timestamp = localEntry?.timestamp,
+                    confirmations = 0L,
+                    coinbase = false,
+                    walletOutputs = walletOutputs,
+                    walletInputs = walletInputs,
+                    externalOutputs = externalOutputs,
+                    rawHex = rawHex,
+                ),
+            )
+            existingTxids.add(txidLower)
+        }
+
+        if (syntheticRows.isEmpty()) return filteredBase
+        syntheticRows.sortByDescending { it.timestamp ?: 0L }
+        return syntheticRows + filteredBase
+    }
+
+    private fun extractUnconfirmedTxs(history: List<AddressHistoryEntryDto>): List<UnconfirmedTxInfo> {
+        val out = ArrayList<UnconfirmedTxInfo>()
+        for (entry in history) {
+            if (entry.blockHeight != null) continue
+            val walletInputs = entry.walletInputs.map { it.outpoint.toCore() }
+            val walletOutTotal = entry.walletOutputs.fold(0L) { acc, o ->
+                FeeEstimator.saturatingAddU64(acc, o.amount)
+            }
+            out.add(
+                UnconfirmedTxInfo(
+                    txidHex = entry.txid.lowercase(),
+                    direction = entry.direction.lowercase(),
+                    walletInputs = walletInputs,
+                    walletOutputTotal = walletOutTotal,
+                ),
+            )
+        }
+        return out
     }
 
     private fun buildAddressInfoList(
@@ -1528,6 +1813,8 @@ class WalletRepository(
     }
 
     companion object {
+        private const val MAX_UNCACHED_MEMPOOL_GET_TX = 50
+
         fun OutPointDto.toCore(): OutPoint = OutPoint(
             height = height,
             txIndex = txIndex,

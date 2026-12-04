@@ -55,8 +55,13 @@ data class BalanceBreakdownUi(
     val immatureGrains: Long = 0L,
     val pendingOutgoingGrains: Long = 0L,
     val utxoCount: Int = 0,
+    val unconfirmedChangeGrains: Long = 0L,
+    val unconfirmedReceivedGrains: Long = 0L,
+    val unconfirmedTxCount: Int = 0,
 ) {
     val totalGrains: Long get() = spendableGrains + frozenGrains + immatureGrains
+    val unconfirmedIncomingGrains: Long get() = unconfirmedChangeGrains + unconfirmedReceivedGrains
+    val estimatedAfterConfirmGrains: Long get() = spendableGrains + unconfirmedIncomingGrains
 }
 
 data class WalletActivityRowUi(

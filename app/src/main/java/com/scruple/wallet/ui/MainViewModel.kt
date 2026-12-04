@@ -2159,6 +2159,9 @@ class MainViewModel(
             immatureGrains = repo.balance.immature,
             pendingOutgoingGrains = repo.balance.pendingOutgoing,
             utxoCount = repo.balance.utxoCount,
+            unconfirmedChangeGrains = repo.balance.unconfirmedChange,
+            unconfirmedReceivedGrains = repo.balance.unconfirmedReceived,
+            unconfirmedTxCount = repo.balance.unconfirmedTxCount,
         )
 
         val nodeStatusUi = when (node.status) {
@@ -2576,11 +2579,16 @@ class MainViewModel(
         // Merge local pending / fallback tx_history entries not yet returned by RPC
         if (wallet != null) {
             for (localEntry in wallet.txHistory.asReversed()) {
-                if (localEntry.txidHex.lowercase() in seenTxids) continue
+                val txidLower = localEntry.txidHex.lowercase()
+                if (txidLower in seenTxids) continue
+                val statusNote = wallet.txStatuses[localEntry.txidHex] ?: wallet.txStatuses[txidLower]
+                if (statusNote?.startsWith("replaced:", ignoreCase = true) == true) continue
+                seenTxids.add(txidLower)
                 val kind = localEntry.direction.name.toHistoryKind()
                 val signedAmount = when (kind) {
                     WalletHistoryKind.MINED, WalletHistoryKind.RECEIVED -> localEntry.amount
-                    WalletHistoryKind.SENT, WalletHistoryKind.SELF_TRANSFER -> -(localEntry.amount + localEntry.fee)
+                    WalletHistoryKind.SENT -> -(localEntry.amount + localEntry.fee)
+                    WalletHistoryKind.SELF_TRANSFER -> -localEntry.fee
                 }
                 rows.add(
                     WalletActivityRowUi(
@@ -2593,12 +2601,13 @@ class MainViewModel(
                         blockHeight = null,
                         confirmations = if (localEntry.confirmed) 1L else 0L,
                         counterparty = localEntry.recipientAddress,
-                        label = wallet.getLabel(localEntry.txidHex) ?: wallet.txStatuses[localEntry.txidHex],
+                        label = wallet.getLabel(localEntry.txidHex) ?: statusNote,
                     ),
                 )
             }
         }
-        return rows
+        val (unconfirmedRows, confirmedRows) = rows.partition { !it.confirmed }
+        return unconfirmedRows + confirmedRows
     }
 
     private fun buildTxDetailUi(repo: WalletRepoState, txidHex: String): TxDetailUi? {

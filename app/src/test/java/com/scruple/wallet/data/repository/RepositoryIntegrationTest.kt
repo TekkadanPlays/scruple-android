@@ -1298,4 +1298,270 @@ class RepositoryIntegrationTest {
         assertNotNull(encErr)
         assertEquals("Wallet is locked — unlock your wallet to mine", encErr!!.message)
     }
+
+    // -----------------------------------------------------------------------
+    // 8. Unconfirmed Mempool Balance (Change + Incoming), 0ms Local Pending, & get_tx Fallback
+    // -----------------------------------------------------------------------
+
+    @Test
+    fun unconfirmedMempoolChangeIncomingDeduplicationAndGetTxFallback() = runBlocking {
+        val backend = DeterministicFakeSqisign()
+        val container = createContainer(sqisignBackend = backend)
+        container.initialize()
+
+        val created = container.walletRepository.createWallet(
+            name = "mempool-balance-wallet",
+            entropy32 = ByteArray(32) { (0x60 + it).toByte() },
+        ).getOrThrow()
+        val key0 = created.wallet.keys.first()
+        val tenXslTxid = ByteArray(32) { 0x1A.toByte() }
+        val incomingTxidHex = "2b".repeat(32)
+        val recipientHash = ByteArray(32) { 0x88.toByte() }
+        val recipientBech32m = AddressCodec.formatBech32m(
+            Network.MAINNET,
+            ScrupleConstants.ADDR_VERSION_SQISIGN_L1,
+            recipientHash,
+        )
+
+        val failAddressHistory = AtomicBoolean(false)
+        val includeRpcMempoolSent = AtomicBoolean(false)
+        val includeRpcMempoolIncoming = AtomicBoolean(false)
+        var lastSentTxHex: String? = null
+        var lastSentTxidHex: String? = null
+        var lastSentFee: Long = 0L
+        var lastChangeHashHex: String? = null
+        var lastChangeAmount: Long = 0L
+        val getTxCallCount = AtomicInteger(0)
+
+        mockServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val (id, method, params) = parseRpcRequest(request)
+                return when (method) {
+                    "info" -> rpcOk(
+                        id,
+                        """{"height":80,"header_height":80,"tip_hash":"${"dd".repeat(32)}","genesis_hash":"${NetworkParams.Mainnet.genesisHashHex()}","mempool_len":2,"mempool_bytes":900,"utxo_count":1,"pruned_below_height":0,"next_target_bits":"0x1e0fffff","peers":[],"connected_peers":0,"ban_count":0,"network":"mainnet","coinbase_maturity":24,"block_reward":100000000,"dust_floor":5000,"txindex":false,"clock_skew_warnings":0,"dsproof_count":0}""",
+                    )
+                    "utxos" -> {
+                        val queried = params?.get("addr_hashes")?.jsonArray
+                            ?.map { it.jsonPrimitive.content.lowercase() }
+                            .orEmpty()
+                        if (key0.addrHashHex in queried) {
+                            rpcOk(
+                                id,
+                                """[{"outpoint":{"height":20,"tx_index":0,"out_index":0},"utxo":{"txid":${bytesToJsonIntArray(tenXslTxid)},"output":{"addr_version":1,"addr_hash":${bytesToJsonIntArray(key0.addrHashBytes())},"amount":1000000000},"is_coinbase":false},"mature":true}]""",
+                            )
+                        } else {
+                            rpcOk(id, "[]")
+                        }
+                    }
+                    "seen_addresses" -> rpcOk(id, """["${key0.addrHashHex}"]""")
+                    "address_history" -> {
+                        if (failAddressHistory.get()) {
+                            return rpcErr(id, -32000, "address_history temporarily unavailable")
+                        }
+                        val entries = mutableListOf<String>()
+                        if (includeRpcMempoolIncoming.get()) {
+                            entries.add(
+                                """{
+                                    "txid":"$incomingTxidHex",
+                                    "direction":"received",
+                                    "amount":250000000,
+                                    "fee":500,
+                                    "block_height":null,
+                                    "timestamp":1796256550,
+                                    "confirmations":0,
+                                    "coinbase":false,
+                                    "wallet_outputs":[{"out_index":0,"addr_hash":"${key0.addrHashHex}","amount":250000000}],
+                                    "wallet_inputs":[],
+                                    "external_outputs":[],
+                                    "raw_hex":""
+                                }""",
+                            )
+                        }
+                        val sentId = lastSentTxidHex
+                        if (includeRpcMempoolSent.get() && sentId != null) {
+                            entries.add(
+                                """{
+                                    "txid":"$sentId",
+                                    "direction":"sent",
+                                    "amount":100000000,
+                                    "fee":$lastSentFee,
+                                    "block_height":null,
+                                    "timestamp":1796256500,
+                                    "confirmations":0,
+                                    "coinbase":false,
+                                    "wallet_outputs":[{"out_index":0,"addr_hash":"$lastChangeHashHex","amount":$lastChangeAmount}],
+                                    "wallet_inputs":[{"outpoint":{"height":20,"tx_index":0,"out_index":0},"addr_hash":"${key0.addrHashHex}","amount":1000000000}],
+                                    "external_outputs":[{"out_index":1,"addr_hash":"${HexCodec.encode(recipientHash)}","amount":100000000}],
+                                    "raw_hex":"${lastSentTxHex.orEmpty()}"
+                                }""",
+                            )
+                        }
+                        // Add a confirmed baseline tx so ordering (unconfirmed strictly first) is verified.
+                        entries.add(
+                            """{
+                                "txid":"${HexCodec.encode(tenXslTxid)}",
+                                "direction":"received",
+                                "amount":1000000000,
+                                "fee":400,
+                                "block_height":20,
+                                "timestamp":1796256000,
+                                "confirmations":61,
+                                "coinbase":false,
+                                "wallet_outputs":[{"out_index":0,"addr_hash":"${key0.addrHashHex}","amount":1000000000}],
+                                "wallet_inputs":[],
+                                "external_outputs":[],
+                                "raw_hex":""
+                            }""",
+                        )
+                        rpcOk(id, "[${entries.joinToString(",")}]")
+                    }
+                    "mempool" -> {
+                        val mp = mutableListOf<String>()
+                        val sentId = lastSentTxidHex
+                        if (sentId != null) {
+                            mp.add("""{"txid":"$sentId","fee":$lastSentFee,"bytes":450,"fee_per_byte":2.0,"inputs":1,"outputs":2}""")
+                        }
+                        if (includeRpcMempoolIncoming.get()) {
+                            mp.add("""{"txid":"$incomingTxidHex","fee":500,"bytes":400,"fee_per_byte":1.25,"inputs":1,"outputs":1}""")
+                        }
+                        rpcOk(id, """{"count":${mp.size},"bytes":${mp.size * 425},"txs":[${mp.joinToString(",")}]}""")
+                    }
+                    "get_tx" -> {
+                        getTxCallCount.incrementAndGet()
+                        val reqTxid = params!!["txid"]!!.jsonPrimitive.content.lowercase()
+                        when (reqTxid) {
+                            incomingTxidHex -> rpcOk(
+                                id,
+                                """{
+                                    "txid":"$incomingTxidHex",
+                                    "wtxid":"$incomingTxidHex",
+                                    "status":"mempool",
+                                    "confirmations":0,
+                                    "block_height":null,
+                                    "block_hash":null,
+                                    "tx_index":null,
+                                    "timestamp":1796256550,
+                                    "is_coinbase":false,
+                                    "bytes":400,
+                                    "fee":500,
+                                    "fee_per_byte":1.25,
+                                    "double_spend_detected":false,
+                                    "inputs":[{"height":15,"tx_index":0,"out_index":0,"amount":250000500,"address":"xsl1:${"99".repeat(32)}","addr_version":1,"addr_hash":"${"99".repeat(32)}"}],
+                                    "outputs":[{"index":0,"address":"${key0.address}","addr_version":1,"addr_hash":"${key0.addrHashHex}","amount":250000000}],
+                                    "raw_hex":""
+                                }""",
+                            )
+                            lastSentTxidHex -> rpcOk(
+                                id,
+                                """{
+                                    "txid":"$lastSentTxidHex",
+                                    "wtxid":"$lastSentTxidHex",
+                                    "status":"mempool",
+                                    "confirmations":0,
+                                    "block_height":null,
+                                    "block_hash":null,
+                                    "tx_index":null,
+                                    "timestamp":1796256500,
+                                    "is_coinbase":false,
+                                    "bytes":450,
+                                    "fee":$lastSentFee,
+                                    "fee_per_byte":2.0,
+                                    "double_spend_detected":false,
+                                    "inputs":[{"height":20,"tx_index":0,"out_index":0,"amount":1000000000,"address":"${key0.address}","addr_version":1,"addr_hash":"${key0.addrHashHex}"}],
+                                    "outputs":[
+                                        {"index":0,"address":"xsl1:$lastChangeHashHex","addr_version":1,"addr_hash":"$lastChangeHashHex","amount":$lastChangeAmount},
+                                        {"index":1,"address":"$recipientBech32m","addr_version":1,"addr_hash":"${HexCodec.encode(recipientHash)}","amount":100000000}
+                                    ],
+                                    "raw_hex":"${lastSentTxHex.orEmpty()}"
+                                }""",
+                            )
+                            else -> rpcErr(id, -32000, "tx not found")
+                        }
+                    }
+                    "dsproofs" -> rpcOk(id, "[]")
+                    "submit_tx" -> {
+                        val txHex = params!!["tx_hex"]!!.jsonPrimitive.content
+                        val tx = Transaction.fromBytes(HexCodec.decodeStrict(txHex))
+                        lastSentTxHex = txHex
+                        lastSentTxidHex = tx.txidHex()
+                        val recipHex = HexCodec.encode(recipientHash)
+                        val chgOut = tx.outputs.first { HexCodec.encode(it.addrHash) != recipHex }
+                        lastChangeHashHex = HexCodec.encode(chgOut.addrHash)
+                        lastChangeAmount = chgOut.amount
+                        lastSentFee = 1_000_000_000L - tx.outputs.sumOf { it.amount }
+                        rpcOk(id, """{"txid":"${tx.txidHex()}","fee":$lastSentFee,"bytes":${txHex.length / 2},"fast_fluff":false}""")
+                    }
+                    else -> rpcErr(id, -32601, "unknown RPC method: $method")
+                }
+            }
+        }
+        mockServer.start()
+
+        container.nodeManager.addOrUpdateProfile(
+            NodeProfile(
+                id = "mp-node",
+                name = "Mempool Node",
+                rpcUrl = mockServer.url("/").toString().trimEnd('/'),
+                network = NetworkType.MAINNET,
+                mode = NodeMode.LOCALHOST,
+            ),
+            activate = true,
+        )
+        container.walletRepository.syncWallet(gapLimit = 1).getOrThrow()
+        assertEquals(1_000_000_000L, container.walletRepository.state.value.balance.spendable)
+
+        // (a) Spend 1 XSL from the single 10 XSL UTXO -> 0ms instant returning change (~8.9999 XSL)
+        //     and unconfirmed Sent row at index 0 BEFORE any follow-up syncWallet()!
+        val sendRes = container.walletRepository.sendTransaction(
+            recipientAddress = recipientBech32m,
+            amount = 100_000_000L,
+            feeRateGrainsPerByte = 2L,
+        ).getOrThrow()
+        val expectedChange = sendRes.preview.changeAmount
+        assertTrue(expectedChange > 899_000_000L)
+
+        val immediateState = container.walletRepository.state.value
+        assertEquals(0L, immediateState.balance.spendable)
+        assertEquals(1_000_000_000L, immediateState.balance.pendingOutgoing)
+        assertEquals(expectedChange, immediateState.balance.unconfirmedChange)
+        assertEquals(0L, immediateState.balance.unconfirmedReceived)
+        assertEquals(expectedChange, immediateState.balance.unconfirmedIncoming)
+        assertEquals(expectedChange, immediateState.balance.estimatedAfterConfirm)
+        assertEquals(1, immediateState.balance.unconfirmedTxCount)
+        assertEquals(sendRes.tx.txidHex(), immediateState.history.first().txid)
+        assertNull(immediateState.history.first().blockHeight)
+        assertEquals("sent", immediateState.history.first().direction)
+        assertEquals(expectedChange, immediateState.history.first().walletOutputs.single().amount)
+
+        // (b) & (d) Sync when address_history returns BOTH our mempool spend AND a 2.5 XSL incoming payment:
+        //           MUST NOT double-count our mempool spend against pendingTxRaw!
+        includeRpcMempoolSent.set(true)
+        includeRpcMempoolIncoming.set(true)
+        container.walletRepository.syncWallet(gapLimit = 1).getOrThrow()
+
+        val syncedState = container.walletRepository.state.value
+        assertEquals(expectedChange, syncedState.balance.unconfirmedChange)
+        assertEquals(250_000_000L, syncedState.balance.unconfirmedReceived)
+        assertEquals(expectedChange + 250_000_000L, syncedState.balance.unconfirmedIncoming)
+        assertEquals(expectedChange + 250_000_000L, syncedState.balance.estimatedAfterConfirm)
+        assertEquals(2, syncedState.balance.unconfirmedTxCount)
+        assertEquals(1, syncedState.history.count { it.txid == sendRes.tx.txidHex() })
+        assertEquals(1, syncedState.history.count { it.txid == incomingTxidHex && it.direction == "received" && it.blockHeight == null })
+
+        // (c) Fallback via mempool + cached get_tx when address_history fails:
+        failAddressHistory.set(true)
+        getTxCallCount.set(0)
+        container.walletRepository.syncWallet(gapLimit = 1).getOrThrow()
+        assertEquals(2, getTxCallCount.get())
+
+        val fallbackState = container.walletRepository.state.value
+        assertEquals(expectedChange, fallbackState.balance.unconfirmedChange)
+        assertEquals(250_000_000L, fallbackState.balance.unconfirmedReceived)
+        assertEquals(2, fallbackState.balance.unconfirmedTxCount)
+
+        // Second sync while mempool is unchanged MUST hit mempoolTxCache (0 additional get_tx calls!).
+        container.walletRepository.syncWallet(gapLimit = 1).getOrThrow()
+        assertEquals(2, getTxCallCount.get())
+    }
 }

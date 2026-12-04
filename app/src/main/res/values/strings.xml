@@ -1,6 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Scruple</string>
+    <string name="app_tagline">Post-quantum UTXO wallet, solo miner &amp; node manager</string>
+    <string name="currency_ticker">XSL</string>
+    <string name="currency_symbol">℈</string>
+    <string name="currency_base_unit">grains</string>
+
+    <string name="nav_wallet">Wallet</string>
+    <string name="nav_coins">Coins</string>
+    <string name="nav_miner">Mine</string>
+    <string name="nav_node">Node</string>
+
+    <string name="action_copy">Copy</string>
+    <string name="action_copied">Copied</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_confirm">Confirm</string>
+    <string name="action_send">Send</string>
+    <string name="action_receive">Receive</string>
+
     <string name="miner_channel_name">Scruple Miner</string>
     <string name="miner_channel_description">Background proof-of-work mining status and telemetry</string>
 </resources>

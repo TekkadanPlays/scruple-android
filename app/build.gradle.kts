@@ -1,3 +1,5 @@
+import java.io.File
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -7,6 +9,7 @@ plugins {
 android {
     namespace = "com.scruple.wallet"
     compileSdk = 36
+    ndkVersion = "27.0.12077973"
 
     defaultConfig {
         applicationId = "com.scruple.wallet"
@@ -16,6 +19,23 @@ android {
         versionName = "0.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
+
+        externalNativeBuild {
+            cmake {
+                arguments += "-DANDROID_STL=c++_static"
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     buildTypes {
@@ -48,6 +68,15 @@ android {
                     "scruple.screenshots.dir",
                     layout.buildDirectory.dir("outputs/screenshots").get().asFile.absolutePath
                 )
+                // Expose host Linux native JNI libs (libscruple_sqisign.so, libscruple_randomx.so)
+                val hostLibsDir = rootProject.file("native/host-libs").absolutePath
+                val existingLibPath = System.getProperty("java.library.path").orEmpty()
+                val combinedLibPath = if (existingLibPath.isBlank()) {
+                    hostLibsDir
+                } else {
+                    "$hostLibsDir${File.pathSeparator}$existingLibPath"
+                }
+                test.systemProperty("java.library.path", combinedLibPath)
                 // Robolectric native graphics works smoothly on JDK 17
                 test.jvmArgs("-Xmx2048m")
             }

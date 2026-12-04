@@ -1,0 +1,415 @@
+package com.scruple.wallet.ui
+
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.scruple.wallet.ScrupleDestination
+import com.scruple.wallet.core.codec.HexCodec
+import com.scruple.wallet.core.crypto.AddressCodec
+import com.scruple.wallet.core.crypto.Blake3
+import com.scruple.wallet.core.crypto.SqisignBackend
+import com.scruple.wallet.core.params.Network
+import com.scruple.wallet.core.params.ScrupleConstants
+import com.scruple.wallet.data.repository.AppContainer
+import com.scruple.wallet.data.repository.MinerRepository
+import com.scruple.wallet.data.repository.WalletRepository
+import com.scruple.wallet.data.settings.SettingsRepository
+import com.scruple.wallet.data.settings.ThemeMode
+import com.scruple.wallet.data.store.FileWalletStore
+import com.scruple.wallet.miner.MinerController
+import com.scruple.wallet.miner.pow.MemoryGuard
+import com.scruple.wallet.miner.pow.RandomXHasher
+import com.scruple.wallet.network.node.NodeManager
+import com.scruple.wallet.network.rpc.ScrupleRpcClient
+import com.scruple.wallet.ui.coins.CoinsSegment
+import com.scruple.wallet.ui.node.NodeConnectionBadge
+import com.scruple.wallet.ui.node.NodeNetworkBadge
+import com.scruple.wallet.ui.node.NodeProfileDraft
+import com.scruple.wallet.ui.node.ThemeOption
+import com.scruple.wallet.ui.wallet.ByoeSourceUi
+import com.scruple.wallet.ui.wallet.RecipientValidationUi
+import com.scruple.wallet.ui.wallet.WalletSheetMode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.concurrent.atomic.AtomicReference
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MainViewModelTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private lateinit var server: MockWebServer
+    private lateinit var dsScope: CoroutineScope
+    private val mainDispatcher = StandardTestDispatcher()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(mainDispatcher)
+        server = MockWebServer()
+        server.start()
+        dsScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    }
+
+    @After
+    fun tearDown() {
+        dsScope.cancel()
+        server.shutdown()
+        Dispatchers.resetMain()
+    }
+
+    private fun createContainer(
+        memoryAssessment: MemoryGuard.MemoryAssessment = MemoryGuard.assess(
+            totalRamBytes = 8L * 1024L * 1024L * 1024L,
+            availableRamBytes = 4L * 1024L * 1024L * 1024L,
+            lowMemory = false,
+        ),
+    ): Pair<AppContainer, MainViewModel> {
+        val dsFile = tempFolder.newFile("vm_settings_${System.nanoTime()}.preferences_pb")
+        dsFile.delete()
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = dsScope,
+            produceFile = { dsFile },
+        )
+        val settingsRepo = SettingsRepository(dataStore)
+        val nodeManager = NodeManager(
+            store = settingsRepo,
+            clientFactory = { profile -> ScrupleRpcClient(profile.toEndpointConfig()) },
+        )
+        val walletsDir = File(tempFolder.root, "wallets_${System.nanoTime()}").apply { mkdirs() }
+        val walletStore = FileWalletStore(walletsDir = walletsDir, sqisignBackend = FakeSqisignBackend)
+        val walletRepo = WalletRepository(
+            walletStore = walletStore,
+            nodeManager = nodeManager,
+            settingsRepository = settingsRepo,
+            sqisignBackend = FakeSqisignBackend,
+        )
+        val minerController = MinerController(hasherFactory = { FakeHasher() })
+        val minerRepo = MinerRepository(
+            nodeManager = nodeManager,
+            walletRepository = walletRepo,
+            settingsRepository = settingsRepo,
+            minerController = minerController,
+            appContext = null,
+            useForegroundService = false,
+        )
+        val container = AppContainer(
+            settingsRepository = settingsRepo,
+            nodeManager = nodeManager,
+            walletStore = walletStore,
+            walletRepository = walletRepo,
+            minerController = minerController,
+            minerRepository = minerRepo,
+        )
+        val viewModel = MainViewModel(
+            container = container,
+            memoryAssessment = memoryAssessment,
+            ioDispatcher = Dispatchers.IO,
+            defaultDispatcher = Dispatchers.Default,
+        )
+        return container to viewModel
+    }
+
+    private suspend fun waitUntil(timeoutMs: Long = 5_000L, predicate: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!predicate()) {
+            mainDispatcher.scheduler.runCurrent()
+            if (System.currentTimeMillis() > deadline) {
+                throw AssertionError("Timed out after ${timeoutMs}ms waiting for condition")
+            }
+            delay(15L)
+        }
+        mainDispatcher.scheduler.runCurrent()
+    }
+
+    @Test
+    fun nodeProfileTestSaveSyncThemeAndFlagSecureWorkEndToEnd() = runBlocking {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val method = Json.parseToJsonElement(request.body.readUtf8())
+                    .jsonObject["method"]!!.jsonPrimitive.content
+                return when (method) {
+                    "info" -> okJson(
+                        """{"height":55,"header_height":55,"tip_hash":"${"aa".repeat(32)}","genesis_hash":"a87510c9982f68cadc8afadd628eee851bc7ac21fb4907363bf01b583699f34b","mempool_len":1,"mempool_bytes":350,"utxo_count":10,"pruned_below_height":0,"next_target_bits":"0x1f0fffff","peers":["192.168.1.5:28333"],"connected_peers":1,"ban_count":0,"network":"testnet","coinbase_maturity":6,"block_reward":100000000,"dust_floor":5000,"txindex":true,"clock_skew_warnings":0,"dsproof_count":0}"""
+                    )
+                    "mempool" -> okJson(
+                        """{"count":1,"bytes":350,"txs":[{"txid":"${"11".repeat(32)}","fee":1050,"bytes":350,"fee_per_byte":3.0,"inputs":1,"outputs":2}]}"""
+                    )
+                    "peers" -> okJson(
+                        """[{"id":1,"addr":"192.168.1.5:28333","advertised_addr":null,"direction":"outbound","best_height":55,"misbehavior_score":0,"connected_secs":30,"last_seen_secs":1,"rtt_ms":11}]"""
+                    )
+                    "ban_list", "dsproofs" -> okJson("[]")
+                    "get_headers" -> okJson(
+                        """{"tip_height":55,"headers":[{"height":55,"hash":"${"aa".repeat(32)}","prev_hash":"${"99".repeat(32)}","merkle_root":"${"22".repeat(32)}","timestamp":1796268600,"target_bits":"0x1f0fffff","nonce":9,"work":"${"00".repeat(32)}","tx_count":1,"bytes":126}]}"""
+                    )
+                    "add_peer" -> okJson("""{"peer":"192.168.1.9:28333","added":true}""")
+                    else -> okJson("{}")
+                }
+            }
+        }
+
+        val (container, vm) = createContainer()
+        container.initialize(seedDefaultNodeIfEmpty = false)
+
+        val draft = NodeProfileDraft(
+            name = "Testnet Mock",
+            rpcUrl = server.url("/").toString(),
+            cookieToken = "abcdef123456",
+            network = NodeNetworkBadge.TESTNET,
+        )
+
+        // Test connection before saving
+        vm.nodeActions.onTestProfile(draft)
+        waitUntil { vm.nodeUiState.value.testConnectionResult != null }
+        assertTrue(vm.nodeUiState.value.testConnectionResult!!.contains("Connected"))
+        assertTrue(vm.nodeUiState.value.testConnectionResult!!.contains("#55"))
+
+        // Save profile -> activates & syncs
+        vm.nodeActions.onSaveProfile(draft)
+        waitUntil {
+            vm.nodeUiState.value.connectionStatus == NodeConnectionBadge.CONNECTED &&
+                vm.nodeUiState.value.chainHeight == 55L
+        }
+        assertEquals(1, vm.nodeUiState.value.profiles.size)
+        assertEquals(1, vm.nodeUiState.value.recentBlocks.size)
+        assertEquals(3L, vm.nodeUiState.value.feeTiers.normalGrPerByte)
+        assertEquals(4L, vm.nodeUiState.value.feeTiers.priorityGrPerByte)
+
+        // Theme switching persists via SettingsRepository
+        vm.nodeActions.onThemeChanged(ThemeOption.LIGHT)
+        waitUntil { vm.themeMode.value == ThemeMode.LIGHT }
+        assertEquals(ThemeOption.LIGHT, vm.nodeUiState.value.themeOption)
+
+        // FLAG_SECURE toggle + forced true during sensitive Backup/Create sheets
+        assertTrue(vm.requireFlagSecure.value)
+        vm.nodeActions.onScreenCaptureProtectionChanged(false)
+        waitUntil { !vm.requireFlagSecure.value }
+        vm.walletActions.onOpenSheet(WalletSheetMode.CREATE)
+        waitUntil { vm.requireFlagSecure.value }
+        vm.walletActions.onDismissSheet()
+        waitUntil { !vm.requireFlagSecure.value }
+    }
+
+    @Test
+    fun createWalletSyncCoinControlSendAndMultisigNavigationWorkEndToEnd() = runBlocking {
+        val activeAddrHashHex = AtomicReference<String?>(null)
+        val broadcastCount = AtomicReference(0)
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val method = Json.parseToJsonElement(request.body.readUtf8())
+                    .jsonObject["method"]!!.jsonPrimitive.content
+                return when (method) {
+                    "info" -> okJson(
+                        """{"height":20,"header_height":20,"tip_hash":"${"cc".repeat(32)}","genesis_hash":"a87510c9982f68cadc8afadd628eee851bc7ac21fb4907363bf01b583699f34b","mempool_len":0,"mempool_bytes":0,"utxo_count":1,"pruned_below_height":0,"next_target_bits":"0x1f0fffff","peers":[],"connected_peers":0,"ban_count":0,"network":"testnet","coinbase_maturity":6,"block_reward":100000000,"dust_floor":5000,"txindex":true,"clock_skew_warnings":0,"dsproof_count":0}"""
+                    )
+                    "utxos" -> {
+                        val h = activeAddrHashHex.get()
+                        if (h != null && broadcastCount.get() == 0) {
+                            val ints = HexCodec.decodeStrict(h).joinToString(",") { (it.toInt() and 0xFF).toString() }
+                            val txidInts = List(32) { 7 }.joinToString(",")
+                            okJson(
+                                """[{"outpoint":{"height":5,"tx_index":0,"out_index":0},"utxo":{"txid":[$txidInts],"output":{"addr_version":1,"addr_hash":[$ints],"amount":100000000},"is_coinbase":true},"mature":true}]"""
+                            )
+                        } else {
+                            okJson("[]")
+                        }
+                    }
+                    "seen_addresses", "address_history", "peers", "ban_list", "dsproofs" -> okJson("[]")
+                    "mempool" -> okJson("""{"count":0,"bytes":0,"txs":[]}""")
+                    "get_headers" -> okJson("""{"tip_height":20,"headers":[]}""")
+                    "submit_tx" -> {
+                        broadcastCount.set(broadcastCount.get() + 1)
+                        okJson("""{"txid":"${"ee".repeat(32)}","fee":682,"bytes":341,"fast_fluff":false}""")
+                    }
+                    else -> okJson("{}")
+                }
+            }
+        }
+
+        val (container, vm) = createContainer()
+        container.initialize(seedDefaultNodeIfEmpty = false)
+
+        // Connect node first
+        vm.nodeActions.onSaveProfile(
+            NodeProfileDraft(
+                name = "Mock Testnet",
+                rpcUrl = server.url("/").toString(),
+                cookieToken = "tok123",
+                network = NodeNetworkBadge.TESTNET,
+            ),
+        )
+        waitUntil { vm.nodeUiState.value.connectionStatus == NodeConnectionBadge.CONNECTED }
+
+        // Create wallet with BYOE Dice + OS RNG mix
+        vm.walletActions.onOpenSheet(WalletSheetMode.CREATE)
+        vm.walletActions.onOnboardingNameChanged("main-vault")
+        vm.walletActions.onByoeSourceSelected(ByoeSourceUi.DICE_ROLLS)
+        vm.walletActions.onByoeAppendToken("6")
+        vm.walletActions.onByoeAppendToken("2")
+        waitUntil { vm.walletUiState.value.onboardingState.byoeStatus.ready }
+
+        vm.walletActions.onCreateWalletSubmit()
+        waitUntil { vm.walletUiState.value.activeSheet == WalletSheetMode.BACKUP }
+        assertEquals(24, vm.walletUiState.value.onboardingState.backupWords.size)
+        vm.walletActions.onBackupConfirmed()
+        waitUntil { vm.walletUiState.value.activeSheet == WalletSheetMode.NONE }
+
+        // Fund wallet #0 address on mock server and trigger rescan
+        val addr0Record = container.walletRepository.state.value.activeWallet!!.keys.first()
+        activeAddrHashHex.set(addr0Record.addrHashHex)
+        vm.walletActions.onRescanWallet()
+        waitUntil { vm.walletUiState.value.balance.spendableGrains == 100_000_000L }
+        assertEquals(1, vm.coinsUiState.value.utxos.size)
+
+        // Verify legacy xsl1:<hex> address labels (e.g. from ReceiveSheet / mining payout) resolve on UtxoItemUi
+        container.walletRepository.setLabel(addr0Record.address, "Mining Vault #0").getOrThrow()
+        waitUntil { vm.coinsUiState.value.utxos.first().label == "Mining Vault #0" }
+
+        // Select UTXO on Coins tab -> Send Selected -> switches to Wallet tab + opens SendSheet
+        val opKey = vm.coinsUiState.value.utxos.first().outpointKey
+        vm.coinsActions.onToggleUtxoSelection(opKey)
+        vm.coinsActions.onSendSelectedUtxos()
+        waitUntil {
+            vm.selectedDestination.value == ScrupleDestination.WALLET &&
+                vm.walletUiState.value.activeSheet == WalletSheetMode.SEND &&
+                vm.walletUiState.value.sendState.useCoinControl
+        }
+
+        // Fill valid Testnet recipient & amount -> live preview -> 2-step confirm -> broadcast!
+        val recipientAddr = AddressCodec.formatBech32m(
+            Network.TESTNET,
+            ScrupleConstants.ADDR_VERSION_SQISIGN_L1,
+            ByteArray(32) { 0x42 },
+        )
+        vm.walletActions.onSendRecipientChanged(recipientAddr)
+        vm.walletActions.onSendAmountChanged("0.5")
+        waitUntil { vm.walletUiState.value.sendState.canReview }
+        assertEquals(RecipientValidationUi.VALID_V1_SINGLE_SIG, vm.walletUiState.value.sendState.recipientValidation)
+        assertNotNull(vm.walletUiState.value.sendState.preview)
+
+        vm.walletActions.onSendReviewClicked()
+        waitUntil { vm.walletUiState.value.sendState.showConfirmStep }
+        vm.walletActions.onSendBroadcastConfirmed()
+        waitUntil { broadcastCount.get() == 1 && vm.walletUiState.value.activeSheet == WalletSheetMode.NONE }
+        assertEquals(ScrupleDestination.COINS, vm.selectedDestination.value)
+        assertEquals(CoinsSegment.ACTIVITY, vm.coinsUiState.value.activeSegment)
+
+        // Multisig vault creation + Fund Vault navigates to SendSheet pre-filled with xsl2 vault address
+        val pk1 = container.walletRepository.state.value.activeWallet!!.keys.first().pubkeyHex
+        val pk2 = HexCodec.encode(FakeSqisignBackend.keypairFromSeed32(ByteArray(32) { 9 }).first)
+        vm.coinsActions.onOpenCreateVaultSheet()
+        vm.coinsActions.onMultisigThresholdChanged(2)
+        vm.coinsActions.onMultisigPubkeysInputChanged("$pk1\n$pk2")
+        vm.coinsActions.onMultisigDeriveVault()
+        waitUntil { vm.coinsUiState.value.multisig.activeVault != null }
+        val vaultAddr = vm.coinsUiState.value.multisig.activeVault!!.vaultAddress
+        assertTrue(vaultAddr.startsWith("txsl1z"))
+
+        vm.coinsActions.onMultisigFundVault(vaultAddr)
+        waitUntil {
+            vm.selectedDestination.value == ScrupleDestination.WALLET &&
+                vm.walletUiState.value.activeSheet == WalletSheetMode.SEND &&
+                vm.walletUiState.value.sendState.recipientInput == vaultAddr
+        }
+    }
+
+    @Test
+    fun minerActionsPersistPreferencesAndRespectRamGate() = runBlocking {
+        // Low-RAM device (4 GB) -> Full-Memory toggle must be blocked cleanly
+        val lowRam = MemoryGuard.assess(
+            totalRamBytes = 4L * 1024L * 1024L * 1024L,
+            availableRamBytes = 1_500L * 1024L * 1024L,
+            lowMemory = false,
+        )
+        val (container, vm) = createContainer(memoryAssessment = lowRam)
+        container.initialize(seedDefaultNodeIfEmpty = false)
+
+        vm.minerActions.onThreadsChanged(3)
+        vm.minerActions.onRequireChargingChanged(false)
+        vm.minerActions.onPauseOnThermalChanged(false)
+        vm.minerActions.onFullMemoryChanged(true) // gated by 4 GB RAM!
+
+        waitUntil { vm.minerUiState.value.threads == 3 && !vm.minerUiState.value.requireCharging }
+        assertFalse(vm.minerUiState.value.pauseOnThermalThrottle)
+        assertFalse("Full-Memory must stay disabled on 4 GB RAM device", vm.minerUiState.value.fullMemoryRequested)
+        assertFalse(vm.minerUiState.value.fullMemorySupported)
+    }
+
+    private fun okJson(resultJson: String): MockResponse =
+        MockResponse()
+            .setResponseCode(200)
+            .addHeader("Content-Type", "application/json")
+            .setBody("""{"ok":true,"result":$resultJson}""")
+
+    private object FakeSqisignBackend : SqisignBackend {
+        override fun isAvailable(): Boolean = true
+
+        override fun keypairFromSeed32(seed32: ByteArray): Pair<ByteArray, ByteArray> {
+            val pk = ByteArray(ScrupleConstants.PK_LEN)
+            val sk = ByteArray(ScrupleConstants.SK_LEN)
+            val h1 = Blake3.domainHash("fake-pk-1", seed32)
+            val h2 = Blake3.domainHash("fake-pk-2", seed32)
+            val h3 = Blake3.domainHash("fake-pk-3", seed32)
+            System.arraycopy(h1, 0, pk, 0, 32)
+            System.arraycopy(h2, 0, pk, 32, 32)
+            System.arraycopy(h3, 0, pk, 64, 19)
+            System.arraycopy(pk, 0, sk, 0, pk.size)
+            System.arraycopy(seed32, 0, sk, pk.size, 32)
+            return pk to sk
+        }
+
+        override fun sign(secretKey: ByteArray, message: ByteArray): ByteArray {
+            val pk = secretKey.copyOfRange(0, ScrupleConstants.PK_LEN)
+            val tag = Blake3.domainHash("fake-sig", pk, message)
+            return ByteArray(ScrupleConstants.SIG_LEN).also { sig ->
+                System.arraycopy(tag, 0, sig, 0, 32)
+            }
+        }
+
+        override fun verify(pubkey: ByteArray, message: ByteArray, signature: ByteArray): Boolean {
+            if (pubkey.size != ScrupleConstants.PK_LEN || signature.size != ScrupleConstants.SIG_LEN) return false
+            val expected = Blake3.domainHash("fake-sig", pubkey, message)
+            return signature.copyOfRange(0, 32).contentEquals(expected)
+        }
+    }
+
+    private class FakeHasher : RandomXHasher {
+        override var isFullMemory: Boolean = false
+            private set
+        override val isJitActive: Boolean = true
+        override var currentSeedHash: ByteArray? = null
+            private set
+
+        override fun initForSeed(seedHash: ByteArray, fullMemory: Boolean) {
+            currentSeedHash = seedHash.copyOf()
+            isFullMemory = fullMemory
+        }
+
+        override fun hash(input: ByteArray): ByteArray = ByteArray(32)
+        override fun close() {}
+    }
+}

@@ -39,3 +39,8 @@ Thumbs.db
 
 # Screenshots output (if generated outside build/)
 screenshots-out/
+
+# Native build scratch directories
+native/sqisign-jni/target/
+native/build-randomx-host/
+

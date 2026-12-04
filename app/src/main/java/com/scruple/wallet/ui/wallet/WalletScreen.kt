@@ -143,7 +143,6 @@ fun WalletScreen(
                     onSendClick = { actions.onOpenSheet(WalletSheetMode.SEND) },
                     onReceiveClick = { actions.onOpenSheet(WalletSheetMode.RECEIVE) },
                     onFrozenClick = actions::onNavigateToCoinsUtxos,
-                    onClearPendingClick = actions::onClearPendingLocks,
                 )
             }
         }
@@ -256,6 +255,7 @@ fun WalletScreen(
                 actions = actions,
                 onDismiss = actions::onDismissSheet,
                 networkLabel = state.networkLabel,
+                pendingOutgoingGrains = state.balance.pendingOutgoingGrains,
             )
         }
         WalletSheetMode.NONE -> Unit
@@ -470,7 +470,6 @@ private fun WalletBalanceHeroCard(
     onSendClick: () -> Unit,
     onReceiveClick: () -> Unit,
     onFrozenClick: () -> Unit,
-    onClearPendingClick: () -> Unit,
 ) {
     val semantic = MaterialTheme.scrupleColors
 
@@ -559,31 +558,6 @@ private fun WalletBalanceHeroCard(
                         StatusPill(
                             text = "Pending Out ℈${formatGrainsToXsl(balance.pendingOutgoingGrains)}",
                             tone = StatusTone.INFO,
-                        )
-                    }
-                }
-            }
-
-            if (balance.pendingOutgoingGrains > 0L) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "UTXOs locked by unconfirmed send",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = semantic.info,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(
-                        onClick = onClearPendingClick,
-                        contentPadding = PaddingValues(horizontal = ScrupleSpacing.sm, vertical = 0.dp),
-                    ) {
-                        Text(
-                            text = "Clear Pending",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = semantic.info,
                         )
                     }
                 }

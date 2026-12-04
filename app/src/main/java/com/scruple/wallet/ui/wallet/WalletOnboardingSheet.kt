@@ -1,5 +1,6 @@
 package com.scruple.wallet.ui.wallet
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -23,6 +24,8 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Refresh
@@ -66,6 +69,7 @@ import com.scruple.wallet.ui.components.SectionHeader
 import com.scruple.wallet.ui.components.SegmentedTabs
 import com.scruple.wallet.ui.components.StatusPill
 import com.scruple.wallet.ui.components.StatusTone
+import com.scruple.wallet.ui.components.formatGrainsToXsl
 import com.scruple.wallet.ui.theme.ScrupleColors
 import com.scruple.wallet.ui.theme.ScrupleRadius
 import com.scruple.wallet.ui.theme.ScrupleSpacing
@@ -85,6 +89,7 @@ fun WalletOnboardingSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     networkLabel: String = "MAINNET",
+    pendingOutgoingGrains: Long = 0L,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -106,6 +111,7 @@ fun WalletOnboardingSheet(
             actions = actions,
             onDismiss = onDismiss,
             networkLabel = networkLabel,
+            pendingOutgoingGrains = pendingOutgoingGrains,
         )
     }
 }
@@ -120,6 +126,7 @@ fun WalletOnboardingContent(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     networkLabel: String = "MAINNET",
+    pendingOutgoingGrains: Long = 0L,
 ) {
     Column(
         modifier = modifier
@@ -134,6 +141,7 @@ fun WalletOnboardingContent(
             WalletSheetMode.SWITCHER -> WalletSwitcherSection(
                 activeWallet = activeWallet,
                 wallets = wallets,
+                pendingOutgoingGrains = pendingOutgoingGrains,
                 actions = actions,
                 onDismiss = onDismiss,
             )
@@ -214,10 +222,12 @@ private fun SheetHeaderRow(
 private fun WalletSwitcherSection(
     activeWallet: WalletSummaryUi?,
     wallets: List<WalletSummaryUi>,
+    pendingOutgoingGrains: Long,
     actions: WalletActions,
     onDismiss: () -> Unit,
 ) {
     val semantic = MaterialTheme.scrupleColors
+    var advancedExpanded by remember(activeWallet?.id) { mutableStateOf(false) }
 
     SheetHeaderRow(
         title = "Wallets",
@@ -333,6 +343,70 @@ private fun WalletSwitcherSection(
                 destructive = true,
                 onClick = { actions.onStartDeleteWallet(activeWallet) },
             )
+        }
+
+        // Collapsible Advanced / Recovery section (tucked away from main wallet home)
+        ScrupleCard(contentPadding = PaddingValues(0.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { advancedExpanded = !advancedExpanded }
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Advanced / Recovery",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Icon(
+                    imageVector = if (advancedExpanded) {
+                        Icons.Outlined.KeyboardArrowUp
+                    } else {
+                        Icons.Outlined.KeyboardArrowDown
+                    },
+                    contentDescription = if (advancedExpanded) "Collapse" else "Expand",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            AnimatedVisibility(visible = advancedExpanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(ScrupleSpacing.sm),
+                ) {
+                    HorizontalDivider(color = semantic.hairline)
+                    Text(
+                        text = "Only use if a sent transaction was dropped from the network mempool.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (pendingOutgoingGrains > 0L) {
+                        StatusPill(
+                            text = "Locked pending: ℈${formatGrainsToXsl(pendingOutgoingGrains)}",
+                            tone = StatusTone.INFO,
+                        )
+                    } else {
+                        Text(
+                            text = "No pending outgoing UTXO locks.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = actions::onClearPendingLocks,
+                        enabled = pendingOutgoingGrains > 0L,
+                        shape = CircleShape,
+                        border = BorderStroke(ScrupleStroke.hairline, semantic.hairline),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Clear Pending Locks")
+                    }
+                }
+            }
         }
     }
 }

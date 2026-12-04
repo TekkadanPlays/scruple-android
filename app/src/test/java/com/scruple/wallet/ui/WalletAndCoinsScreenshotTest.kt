@@ -8,6 +8,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import com.scruple.wallet.ui.coins.ActivityFilterUi
 import com.scruple.wallet.ui.coins.CoinsActions
 import com.scruple.wallet.ui.coins.CoinsScreen
@@ -30,7 +31,10 @@ import com.scruple.wallet.ui.wallet.TxPreviewUi
 import com.scruple.wallet.ui.wallet.WalletActions
 import com.scruple.wallet.ui.wallet.WalletActivityRowUi
 import com.scruple.wallet.ui.wallet.WalletHistoryKind
+import com.scruple.wallet.ui.wallet.WalletOnboardingContent
+import com.scruple.wallet.ui.wallet.WalletOnboardingUiState
 import com.scruple.wallet.ui.wallet.WalletScreen
+import com.scruple.wallet.ui.wallet.WalletSheetMode
 import com.scruple.wallet.ui.wallet.WalletSummaryUi
 import com.scruple.wallet.ui.wallet.WalletUiState
 import com.scruple.wallet.ui.wallet.validateScrupleRecipientPreview
@@ -332,6 +336,60 @@ class WalletAndCoinsScreenshotTest {
         }
         composeRule.onNodeWithText("TESTNET").assertIsDisplayed()
         saveAndCopy("wallet_testnet_dark.png")
+    }
+
+    @Test
+    fun clearPendingLocksIsHiddenFromWalletHomeAndTuckedInAdvancedRecovery() {
+        val pendingState = sampleWalletState().copy(
+            balance = BalanceBreakdownUi(
+                spendableGrains = 1_000_000_000L,
+                pendingOutgoingGrains = 50_000_000L,
+                utxoCount = 3,
+            ),
+        )
+        composeRule.setContent {
+            ScrupleTheme(darkTheme = true) {
+                WalletScreen(state = pendingState, actions = WalletActions.NoOp)
+            }
+        }
+        composeRule.onNodeWithText("Pending Out ℈0.5").assertIsDisplayed()
+        composeRule.onNodeWithText("Clear Pending").assertDoesNotExist()
+        composeRule.onNodeWithText("Clear Pending Locks").assertDoesNotExist()
+    }
+
+    @Test
+    fun advancedRecoverySectionInWalletSwitcherExpandsToRevealClearPendingLocks() {
+        var cleared = false
+        val actions = object : WalletActions {
+            override fun onClearPendingLocks() {
+                cleared = true
+            }
+        }
+        val state = sampleWalletState()
+        composeRule.setContent {
+            ScrupleTheme(darkTheme = true) {
+                Surface(
+                    color = MaterialTheme.scrupleColors.surfaceElevated,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    WalletOnboardingContent(
+                        mode = WalletSheetMode.SWITCHER,
+                        activeWallet = state.activeWallet,
+                        wallets = state.wallets,
+                        onboarding = WalletOnboardingUiState(),
+                        actions = actions,
+                        onDismiss = {},
+                        pendingOutgoingGrains = 50_000_000L,
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithText("Clear Pending Locks").assertDoesNotExist()
+        composeRule.onNodeWithText("Advanced / Recovery").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Only use if a sent transaction was dropped from the network mempool.")
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("Clear Pending Locks").assertIsDisplayed().performClick()
+        assertTrue("Clear Pending Locks button should invoke callback", cleared)
     }
 
     @Test

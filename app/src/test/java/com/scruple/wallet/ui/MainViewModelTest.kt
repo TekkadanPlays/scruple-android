@@ -576,6 +576,43 @@ class MainViewModelTest {
         }
     }
 
+    @Test
+    fun sendScanQrOpensScannerAndPopulatesRecipientAndAmount() = runBlocking {
+        val (container, vm) = createContainer()
+        container.initialize(seedDefaultNodeIfEmpty = true)
+
+        vm.walletActions.onSelectNetwork("TESTNET")
+        waitUntil { vm.walletUiState.value.networkLabel == "TESTNET" }
+
+        vm.walletActions.onOpenSheet(WalletSheetMode.SEND)
+        assertFalse(vm.showQrScanner.value)
+
+        // Tapping Scan QR opens QrScannerDialog
+        vm.walletActions.onSendScanQr()
+        assertTrue(vm.showQrScanner.value)
+
+        // Dismiss closes scanner cleanly
+        vm.onQrScannerDismissed()
+        assertFalse(vm.showQrScanner.value)
+
+        // Scanning a scruple:<txsl1...>?amount=1.5 URI closes scanner and populates recipient + amount
+        val testnetAddr = AddressCodec.formatBech32m(
+            Network.TESTNET,
+            ScrupleConstants.ADDR_VERSION_SQISIGN_L1,
+            ByteArray(32) { 0x33 },
+        )
+        vm.walletActions.onSendScanQr()
+        assertTrue(vm.showQrScanner.value)
+
+        vm.onQrCodeScanned("scruple:$testnetAddr?amount=1.5")
+        waitUntil {
+            !vm.showQrScanner.value &&
+                vm.walletUiState.value.sendState.recipientInput == testnetAddr &&
+                vm.walletUiState.value.sendState.amountInput == "1.5" &&
+                vm.walletUiState.value.sendState.recipientValidation == RecipientValidationUi.VALID_V1_SINGLE_SIG
+        }
+    }
+
     private fun okJson(resultJson: String): MockResponse =
         MockResponse()
             .setResponseCode(200)

@@ -51,6 +51,7 @@ import com.scruple.wallet.ui.coins.SignatureProgressUi
 import com.scruple.wallet.ui.coins.TxDetailUi
 import com.scruple.wallet.ui.coins.TxIoItemUi
 import com.scruple.wallet.ui.coins.UtxoItemUi
+import com.scruple.wallet.ui.components.ScrupleQrParser
 import com.scruple.wallet.ui.miner.MinerActions
 import com.scruple.wallet.ui.miner.MinerUiState
 import com.scruple.wallet.ui.node.NodeActions
@@ -132,6 +133,9 @@ class MainViewModel(
 
     private val _screenCaptureProtection = MutableStateFlow(true)
     val screenCaptureProtection: StateFlow<Boolean> = _screenCaptureProtection.asStateFlow()
+
+    private val _showQrScanner = MutableStateFlow(false)
+    val showQrScanner: StateFlow<Boolean> = _showQrScanner.asStateFlow()
 
     private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
@@ -305,6 +309,27 @@ class MainViewModel(
         _selectedDestination.value = destination
     }
 
+    fun onQrScannerDismissed() {
+        _showQrScanner.value = false
+    }
+
+    fun onQrCodeScanned(raw: String) {
+        _showQrScanner.value = false
+        val parsed = ScrupleQrParser.parse(raw)
+        if (parsed.address.isBlank()) {
+            postToast("QR code did not contain a Scruple address")
+            return
+        }
+        walletActions.onSendRecipientChanged(parsed.address)
+        val amount = parsed.amount
+        if (!amount.isNullOrBlank()) {
+            walletActions.onSendAmountChanged(amount)
+            postToast("Scanned address & amount")
+        } else {
+            postToast("Scanned recipient address")
+        }
+    }
+
     // -----------------------------------------------------------------------
     // WalletActions Implementation
     // -----------------------------------------------------------------------
@@ -374,6 +399,7 @@ class MainViewModel(
 
         override fun onDismissSheet() {
             previewJob?.cancel()
+            _showQrScanner.value = false
             _walletLocal.update {
                 it.copy(
                     activeSheet = WalletSheetMode.NONE,
@@ -435,7 +461,7 @@ class MainViewModel(
         }
 
         override fun onSendScanQr() {
-            postToast("Paste or enter a Bech32m (xsl1...) or legacy (xsl1:/xsl2:) recipient address")
+            _showQrScanner.value = true
         }
 
         override fun onSendAmountChanged(value: String) {

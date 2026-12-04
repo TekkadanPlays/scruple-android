@@ -37,6 +37,7 @@ import com.scruple.wallet.ui.MainViewModel
 import com.scruple.wallet.ui.coins.CoinsActions
 import com.scruple.wallet.ui.coins.CoinsScreen
 import com.scruple.wallet.ui.coins.CoinsUiState
+import com.scruple.wallet.ui.components.QrScannerDialog
 import com.scruple.wallet.ui.miner.MinerActions
 import com.scruple.wallet.ui.miner.MinerScreen
 import com.scruple.wallet.ui.miner.MinerUiState
@@ -73,6 +74,7 @@ fun ScrupleApp(
     val coinsState by viewModel.coinsUiState.collectAsStateWithLifecycle()
     val minerState by viewModel.minerUiState.collectAsStateWithLifecycle()
     val nodeState by viewModel.nodeUiState.collectAsStateWithLifecycle()
+    val showQrScanner by viewModel.showQrScanner.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
@@ -108,6 +110,9 @@ fun ScrupleApp(
         minerActions = viewModel.minerActions,
         nodeState = nodeState,
         nodeActions = viewModel.nodeActions,
+        showQrScanner = showQrScanner,
+        onQrScanned = viewModel::onQrCodeScanned,
+        onQrScannerDismissed = viewModel::onQrScannerDismissed,
         snackbarHostState = snackbarHostState,
         modifier = modifier,
     )
@@ -129,6 +134,9 @@ fun ScrupleAppContent(
     minerActions: MinerActions = MinerActions(),
     nodeState: NodeUiState = NodeUiState(),
     nodeActions: NodeActions = NodeActions(),
+    showQrScanner: Boolean = false,
+    onQrScanned: (String) -> Unit = {},
+    onQrScannerDismissed: () -> Unit = {},
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     modifier: Modifier = Modifier,
 ) {
@@ -197,5 +205,12 @@ fun ScrupleAppContent(
                 modifier = contentModifier,
             )
         }
+    }
+
+    if (showQrScanner) {
+        QrScannerDialog(
+            onScanned = onQrScanned,
+            onDismiss = onQrScannerDismissed,
+        )
     }
 }

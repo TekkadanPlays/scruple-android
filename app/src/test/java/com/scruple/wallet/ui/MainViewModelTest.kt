@@ -372,7 +372,7 @@ class MainViewModelTest {
                     .jsonObject["method"]!!.jsonPrimitive.content
                 return when (method) {
                     "info" -> okJson(
-                        """{"height":50,"header_height":50,"tip_hash":"${"11".repeat(32)}","genesis_hash":"725a1294086b54c0cef65fa0b4539402b4b81ce746bd753f25409f021587094a","mempool_len":0,"mempool_bytes":0,"utxo_count":1,"pruned_below_height":0,"next_target_bits":"0x1e0fffff","peers":[],"connected_peers":0,"ban_count":0,"network":"mainnet","coinbase_maturity":24,"block_reward":100000000,"dust_floor":5000,"txindex":true,"clock_skew_warnings":0,"dsproof_count":0}"""
+                        """{"height":50,"header_height":50,"tip_hash":"${"11".repeat(32)}","genesis_hash":"d8e64c7500b36853a63af1ce775ab29f8cd748670388ce232f5894d8590da512","mempool_len":0,"mempool_bytes":0,"utxo_count":1,"pruned_below_height":0,"next_target_bits":"0x1e0fffff","peers":[],"connected_peers":0,"ban_count":0,"network":"mainnet","coinbase_maturity":24,"block_reward":100000000,"dust_floor":5000,"txindex":true,"clock_skew_warnings":0,"dsproof_count":0}"""
                     )
                     "utxos" -> {
                         val h = mainnetAddrHash.get()

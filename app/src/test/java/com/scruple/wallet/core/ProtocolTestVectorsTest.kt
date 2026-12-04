@@ -59,43 +59,43 @@ class ProtocolTestVectorsTest {
 
     @Test
     fun section6_1_genesisBlocksAndEpoch0SeedsAllNetworks() {
-        // Mainnet
+        // Mainnet (genesis_timestamp = 1796421600 -> 2026-12-04 22:00:00 UTC / 17:00:00 EST)
         val main = NetworkParams.Mainnet
         assertEquals(
-            "a911578014c7b7069e4178fcc25dbeaff32c8d2706ed2b2c64cdd2cf97fec6d3",
+            "1480013b92d4322e5a072d7e8a8649c771fec4cad69733f24efca13b5f36ccd2",
             HexCodec.encode(main.genesisCommitment()),
         )
         assertEquals(
-            "ff07d20ec86930766cbb7458ba3e958f7e87d0295f4426cd387a1dfdaac49eb7",
+            "7bd57bf72a5263ed09a75f3220c53b1996f7c84b9ecc95c18b77d79a559e11fb",
             HexCodec.encode(main.genesisRandomXSeed()),
         )
         val mainBlock = main.genesisBlock()
         assertEquals(
-            "01000101a911578014c7b7069e4178fcc25dbeaff32c8d2706ed2b2c64cdd2cf97fec6d380c2d72f",
+            "010001011480013b92d4322e5a072d7e8a8649c771fec4cad69733f24efca13b5f36ccd280c2d72f",
             HexCodec.encode(mainBlock.transactions[0].toBytes()),
         )
         assertEquals(
-            "bdf5dcb8a8b02ffdc0dfbb812fbd29d13f6305aefb2344a3feb703e7774055a5",
+            "257cf535b8aadc4f3423b2dfcd44ebb0ac72e0a8be0ab6020200ae62e2dd4239",
             mainBlock.transactions[0].txidHex(),
         )
         assertEquals(
-            "885d3de3d5310b35d8fbbd0bd98107f5b6c58a424c6924e6e9f5f91a5538a674",
+            "684c3fb734cd88118c095aab0e5bc6a9951855f1218b6ec6531020862b117cd5",
             mainBlock.transactions[0].wtxidHex(),
         )
         assertEquals(
-            "d32d6390ad285dc7458d0e5ae433380519a4aa5cd4ca0a6ad8841d8df46ef307",
+            "248cc859a9dd91f201d2918cca7a07939733cc6cba42099448d0cfb493ada4fd",
             HexCodec.encode(mainBlock.header.merkleRoot),
         )
         assertEquals(
-            "01a911578014c7b7069e4178fcc25dbeaff32c8d2706ed2b2c64cdd2cf97fec6d3d32d6390ad285dc7458d0e5ae433380519a4aa5cd4ca0a6ad8841d8df46ef30700b1106b00000000ffff0f1e0000000000000000",
+            "011480013b92d4322e5a072d7e8a8649c771fec4cad69733f24efca13b5f36ccd2248cc859a9dd91f201d2918cca7a07939733cc6cba42099448d0cfb493ada4fde037136b00000000ffff0f1e0000000000000000",
             HexCodec.encode(mainBlock.header.toBytes()),
         )
         assertEquals(
-            "725a1294086b54c0cef65fa0b4539402b4b81ce746bd753f25409f021587094a",
+            "d8e64c7500b36853a63af1ce775ab29f8cd748670388ce232f5894d8590da512",
             mainBlock.header.blockHashHex(),
         )
         val mainBlockHex =
-            "01a911578014c7b7069e4178fcc25dbeaff32c8d2706ed2b2c64cdd2cf97fec6d3d32d6390ad285dc7458d0e5ae433380519a4aa5cd4ca0a6ad8841d8df46ef30700b1106b00000000ffff0f1e00000000000000000101000101a911578014c7b7069e4178fcc25dbeaff32c8d2706ed2b2c64cdd2cf97fec6d380c2d72f"
+            "011480013b92d4322e5a072d7e8a8649c771fec4cad69733f24efca13b5f36ccd2248cc859a9dd91f201d2918cca7a07939733cc6cba42099448d0cfb493ada4fde037136b00000000ffff0f1e000000000000000001010001011480013b92d4322e5a072d7e8a8649c771fec4cad69733f24efca13b5f36ccd280c2d72f"
         assertEquals(mainBlockHex, HexCodec.encode(mainBlock.toBytes()))
         assertEquals(mainBlock, Block.fromBytes(HexCodec.decodeStrict(mainBlockHex)))
 

@@ -1,5 +1,6 @@
 package com.scruple.wallet.network
 
+import com.scruple.wallet.core.params.NetworkParams
 import com.scruple.wallet.network.node.EmbeddedNodeNative
 import com.scruple.wallet.network.rpc.RpcEndpointConfig
 import com.scruple.wallet.network.rpc.ScrupleRpcClient
@@ -35,6 +36,7 @@ class EmbeddedNodeNativeTest {
         try {
             val devnetDir = File(rootDir, "devnet")
             val testnetDir = File(rootDir, "testnet")
+            val mainnetDir = File(rootDir, "mainnet")
 
             // 1. Start embedded Devnet node on ephemeral ports with 288-block pruning
             val devnetCookie = EmbeddedNodeNative.startNode(
@@ -94,7 +96,36 @@ class EmbeddedNodeNativeTest {
                 testnetInfo.genesisHash,
             )
 
-            // 4. Stop node cleanly and verify state resets
+            // 4. Switch cleanly to Mainnet and verify embedded node genesis matches Kotlin NetworkParams.Mainnet
+            val mainnetCookie = EmbeddedNodeNative.startNode(
+                network = "mainnet",
+                dataDir = mainnetDir.absolutePath,
+                rpcPort = 0,
+                p2pPort = 0,
+                pruneBlocks = 1_000,
+            )
+            assertEquals(64, mainnetCookie.length)
+            assertTrue(EmbeddedNodeNative.isRunning())
+            assertEquals("mainnet", EmbeddedNodeNative.getActiveNetwork())
+            val mainnetPort = EmbeddedNodeNative.getRpcPort()
+            assertTrue("Bound Mainnet RPC port should be > 0", mainnetPort > 0)
+
+            val mainnetClient = ScrupleRpcClient(
+                RpcEndpointConfig(
+                    baseUrl = "http://127.0.0.1:$mainnetPort",
+                    authToken = mainnetCookie,
+                ),
+            )
+            val mainnetInfo = mainnetClient.getInfo().getOrThrow()
+            assertEquals("mainnet", mainnetInfo.network)
+            assertEquals(24L, mainnetInfo.coinbaseMaturity)
+            assertEquals(
+                "d8e64c7500b36853a63af1ce775ab29f8cd748670388ce232f5894d8590da512",
+                mainnetInfo.genesisHash,
+            )
+            assertEquals(NetworkParams.Mainnet.genesisHashHex(), mainnetInfo.genesisHash)
+
+            // 5. Stop node cleanly and verify state resets
             EmbeddedNodeNative.stopNode()
             assertFalse(EmbeddedNodeNative.isRunning())
             assertNull(EmbeddedNodeNative.getActiveNetwork())

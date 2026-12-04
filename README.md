@@ -7,7 +7,7 @@ A minimal, non-custodial Kotlin Jetpack Compose (Material 3) Android port of `sc
 ## 1. Overview & Features
 
 - **Post-Quantum SQIsign Wallet (`1 XSL = 10⁸ grains`)**
-  - Bit-for-bit protocol compatibility with desktop `scruple` (`v0.1.0-alpha.1` frozen consensus rules): **SQIsign Round-3 Level 1** (`83 B` pubkey, `270 B` secret key, `176 B` compressed signature), domain-separated **BLAKE3-256**, canonical LEB128 wire codec, and **BIP-350 Bech32m** (`xsl1...`, `txsl1...`, `dxsl1...`) plus legacy (`xsl1:`, `xsl2:`) address support.
+  - Bit-for-bit protocol compatibility with desktop `scruple` (`v0.0.1` frozen consensus rules): **SQIsign Round-3 Level 1** (`83 B` pubkey, `270 B` secret key, `176 B` compressed signature), domain-separated **BLAKE3-256**, canonical LEB128 wire codec, and **BIP-350 Bech32m** (`xsl1...`, `txsl1...`, `dxsl1...`) plus legacy (`xsl1:`, `xsl2:`) address support.
   - Deterministic `scruple-hd-v1` dual-chain HD derivation (even receive indices `0, 2, 4…` / odd change indices `1, 3, 5…`) with gap-limit discovery (`gap_limit = 20`) across both active UTXOs and ever-seen addresses.
   - **5-Source Bring-Your-Own-Entropy (BYOE) Wizard:** generate 24-word BIP-39 mnemonics from OS Random, 6-sided Dice rolls (`>= 99` pure), Coin flips (`>= 256` pure), Raw 64-char Hex, or Freeform Text (`>= 32 B` pure), with optional OS RNG mixing (`mix_os_rng`, enabled by default).
   - **Portable Desktop `wallet.json` Format:** reads and writes desktop-compatible `WalletFileEnvelope` v1 files encrypted with **Argon2id** (`m=19456 KiB, t=2, p=1`) + **ChaCha20-Poly1305 AEAD** (`scruple-wallet-v1:...` AAD). Supports multi-wallet switching, lock/unlock, encryption/passphrase rotation, and desktop JSON import/export.

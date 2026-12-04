@@ -286,7 +286,7 @@ data class NetworkParams(
             coinbaseMaturity = 24L,
             initialTargetBits = 0x1e0f_ffffL,
             maxTargetBits = 0x1f7f_ffffL,
-            genesisTimestamp = 1_796_256_000L,
+            genesisTimestamp = 1_796_421_600L, // 2026-12-04 22:00:00 UTC (2026-12-04 17:00:00 EST)
             genesisSeed = "scruple-mainnet-genesis-v1",
             p2pMagic = "XSL1".toByteArray(Charsets.US_ASCII),
             defaultP2pPort = 18333,
@@ -300,7 +300,7 @@ data class NetworkParams(
             coinbaseMaturity = 6L,
             initialTargetBits = 0x1f0f_ffffL,
             maxTargetBits = 0x207f_ffffL,
-            genesisTimestamp = 1_796_256_000L,
+            genesisTimestamp = 1_796_256_000L, // 2026-12-03 00:00:00 UTC
             genesisSeed = "scruple-testnet-genesis-v1",
             p2pMagic = "XSLT".toByteArray(Charsets.US_ASCII),
             defaultP2pPort = 28333,
@@ -314,7 +314,7 @@ data class NetworkParams(
             coinbaseMaturity = 2L,
             initialTargetBits = 0x200f_ffffL,
             maxTargetBits = 0x207f_ffffL,
-            genesisTimestamp = 1_796_256_000L,
+            genesisTimestamp = 1_796_256_000L, // 2026-12-03 00:00:00 UTC
             genesisSeed = "scruple-devnet-genesis-v1",
             p2pMagic = "XSLD".toByteArray(Charsets.US_ASCII),
             defaultP2pPort = 18333,

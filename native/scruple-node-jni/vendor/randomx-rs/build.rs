@@ -55,6 +55,32 @@ fn main() {
         println!("cargo:rustc-link-search=native={}", sysroot_lib.display());
         println!("cargo:rustc-link-lib=static=c++_static");
         println!("cargo:rustc-link-lib=static=c++abi");
+
+        // Link NDK clang_rt builtins (provides `__clear_cache` required by RandomX AArch64 JIT
+        // because Rust invokes the linker with `-nodefaultlibs`).
+        let rt_arch = match target_arch.as_str() {
+            "aarch64" => "aarch64",
+            "arm" => "arm",
+            "x86_64" => "x86_64",
+            "x86" => "i686",
+            other => panic!("Unsupported Android target arch for clang_rt: {}", other),
+        };
+        let clang_lib_root = PathBuf::from(&ndk)
+            .join("toolchains/llvm/prebuilt/linux-x86_64/lib/clang");
+        if let Ok(entries) = std::fs::read_dir(&clang_lib_root) {
+            for entry in entries.flatten() {
+                let linux_dir = entry.path().join("lib/linux");
+                let rt_file = linux_dir.join(format!("libclang_rt.builtins-{}-android.a", rt_arch));
+                if rt_file.exists() {
+                    println!("cargo:rustc-link-search=native={}", linux_dir.display());
+                    println!(
+                        "cargo:rustc-link-lib=static=clang_rt.builtins-{}-android",
+                        rt_arch
+                    );
+                    break;
+                }
+            }
+        }
     } else {
         cfg.define("ARCH", "default");
         let randomx_path = cfg.build();

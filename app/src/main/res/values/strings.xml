@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Scruple</string>
+    <string name="miner_channel_name">Scruple Miner</string>
+    <string name="miner_channel_description">Background proof-of-work mining status and telemetry</string>
+</resources>

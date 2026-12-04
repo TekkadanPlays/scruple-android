@@ -26,6 +26,9 @@ import com.scruple.wallet.miner.MiningMode
 import com.scruple.wallet.miner.pow.PowTarget
 import com.scruple.wallet.miner.pow.RandomXHasher
 import com.scruple.wallet.network.node.ConnectionStatus
+import com.scruple.wallet.network.node.EmbeddedNodeBackend
+import com.scruple.wallet.network.node.EmbeddedNodeController
+import com.scruple.wallet.network.node.EmbeddedNodeStatus
 import com.scruple.wallet.network.node.NetworkType
 import com.scruple.wallet.network.node.NodeManager
 import com.scruple.wallet.network.node.NodeMode
@@ -1034,5 +1037,120 @@ class RepositoryIntegrationTest {
         assertEquals(Network.DEVNET, devnetState.activeNetwork)
         assertEquals(NetworkParams.Devnet.coinbaseMaturity, devnetState.coinbaseMaturity)
         assertTrue(devnetState.addresses.all { it.bech32mAddress.startsWith("dxsl1p") })
+    }
+
+    @Test
+    fun appContainerUpgradesLegacyLocalhostToEmbeddedAndStopsOnClose() = runBlocking {
+        val startedNetworks = CopyOnWriteArrayList<String>()
+        val stopCount = AtomicInteger(0)
+        val running = AtomicBoolean(false)
+        var activeNet: String? = null
+        var activePort = 0
+
+        val fakeBackend = object : EmbeddedNodeBackend {
+            override fun isAvailable(): Boolean = true
+            override fun startNode(
+                network: String,
+                dataDir: String,
+                rpcPort: Int,
+                p2pPort: Int,
+                pruneBlocks: Int,
+            ): String {
+                startedNetworks.add(network)
+                activeNet = network
+                activePort = if (rpcPort > 0) rpcPort else 18332
+                running.set(true)
+                return "deadbeef".repeat(8)
+            }
+
+            override fun stopNode() {
+                stopCount.incrementAndGet()
+                running.set(false)
+                activeNet = null
+            }
+
+            override fun isRunning(): Boolean = running.get()
+            override fun getActiveNetwork(): String? = activeNet
+            override fun getRpcPort(): Int = activePort
+            override fun getRpcCookie(): String? = if (running.get()) "deadbeef".repeat(8) else null
+            override fun getLastError(): String? = null
+        }
+
+        val prefsFile = File(tempFolder.root, "settings-embedded-${System.nanoTime()}.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = dataStoreScope,
+            produceFile = { prefsFile },
+        )
+        val settingsRepository = SettingsRepository(dataStore)
+        // Simulate pre-upgrade APK saved legacy localhost profiles.
+        settingsRepository.saveNodeProfiles(
+            profiles = listOf(
+                NodeProfile(
+                    id = "localhost-mainnet",
+                    name = "Localhost (MAINNET)",
+                    rpcUrl = "http://127.0.0.1:18332",
+                    network = NetworkType.MAINNET,
+                    mode = NodeMode.LOCALHOST,
+                    authToken = "",
+                ),
+                NodeProfile(
+                    id = "localhost-testnet",
+                    name = "Localhost (TESTNET)",
+                    rpcUrl = "http://127.0.0.1:28332",
+                    network = NetworkType.TESTNET,
+                    mode = NodeMode.LOCALHOST,
+                    authToken = "",
+                ),
+            ),
+            activeNodeId = "localhost-mainnet",
+        )
+
+        val embeddedController = EmbeddedNodeController(
+            baseDataDir = tempFolder.newFolder("node-data-${System.nanoTime()}"),
+            backend = fakeBackend,
+        )
+        val nodeManager = NodeManager(
+            store = settingsRepository,
+            embeddedNodeController = embeddedController,
+        )
+        val walletsDir = tempFolder.newFolder("wallets-embedded-${System.nanoTime()}")
+        val sqisign = DeterministicFakeSqisign()
+        val walletStore = FileWalletStore(walletsDir = walletsDir, sqisignBackend = sqisign)
+        val walletRepository = WalletRepository(
+            walletStore = walletStore,
+            nodeManager = nodeManager,
+            settingsRepository = settingsRepository,
+            sqisignBackend = sqisign,
+        )
+        val minerController = MinerController(hasherFactory = { WinningFakeRandomXHasher() })
+        val minerRepository = MinerRepository(
+            nodeManager = nodeManager,
+            walletRepository = walletRepository,
+            settingsRepository = settingsRepository,
+            minerController = minerController,
+            appContext = null,
+            useForegroundService = false,
+        )
+        val container = AppContainer(
+            settingsRepository = settingsRepository,
+            nodeManager = nodeManager,
+            walletStore = walletStore,
+            walletRepository = walletRepository,
+            minerController = minerController,
+            minerRepository = minerRepository,
+            embeddedNodeController = embeddedController,
+        )
+
+        container.initialize(seedDefaultNodeIfEmpty = true)
+
+        val upgraded = container.nodeManager.state.value.profiles
+        assertEquals(2, upgraded.size)
+        assertTrue(upgraded.all { it.mode == NodeMode.EMBEDDED })
+        assertEquals(listOf("mainnet"), startedNetworks.toList())
+        assertEquals(EmbeddedNodeStatus.RUNNING, embeddedController.state.value.status)
+
+        container.close()
+        assertTrue(stopCount.get() >= 1)
+        assertEquals(EmbeddedNodeStatus.STOPPED, embeddedController.state.value.status)
     }
 }

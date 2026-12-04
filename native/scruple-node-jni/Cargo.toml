@@ -1,0 +1,22 @@
+[package]
+name = "scruple-node-jni"
+version = "0.1.0"
+edition = "2021"
+description = "JNI bridge embedding the full Scruple node (redb + P2P + localhost JSON-RPC) in Android"
+
+[lib]
+name = "scruple_node"
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = "0.21.1"
+scruple = { path = "../../../scruple" }
+
+[patch.crates-io]
+randomx-rs = { path = "vendor/randomx-rs" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

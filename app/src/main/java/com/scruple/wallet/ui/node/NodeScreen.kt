@@ -27,7 +27,9 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
@@ -146,6 +148,7 @@ fun NodeScreen(
                     showProfileSheet = true
                 },
                 onSyncNow = actions.onSyncNow,
+                onRestartEmbeddedNode = actions.onRestartEmbeddedNode,
             )
         }
 
@@ -220,6 +223,7 @@ fun NodeScreen(
                     rpcUrl = profile.rpcUrl,
                     cookieToken = profile.cookieToken,
                     network = profile.network,
+                    isEmbedded = profile.isEmbedded,
                 )
             },
             onNewProfile = {
@@ -252,16 +256,22 @@ private fun ActiveNodeHeroCard(
     onSwitchOrEdit: () -> Unit,
     onAddProfile: () -> Unit,
     onSyncNow: () -> Unit,
+    onRestartEmbeddedNode: () -> Unit,
 ) {
     val semantic = MaterialTheme.scrupleColors
     val profile = state.activeProfile
+    val isEmbedded = state.isEmbeddedNode || profile?.isEmbedded == true
 
-    val (statusTone, showDot) = when (state.connectionStatus) {
-        NodeConnectionBadge.CONNECTED -> StatusTone.POSITIVE to true
-        NodeConnectionBadge.SYNCING -> StatusTone.WARNING to true
-        NodeConnectionBadge.CONNECTING -> StatusTone.INFO to true
-        NodeConnectionBadge.DISCONNECTED -> StatusTone.MUTED to false
-        NodeConnectionBadge.ERROR -> StatusTone.NEGATIVE to true
+    val (statusLabel, statusTone, showDot) = if (isEmbedded && state.isEmbeddedStarting) {
+        Triple("STARTING", StatusTone.INFO, true)
+    } else {
+        when (state.connectionStatus) {
+            NodeConnectionBadge.CONNECTED -> Triple(state.connectionStatus.label, StatusTone.POSITIVE, true)
+            NodeConnectionBadge.SYNCING -> Triple(state.connectionStatus.label, StatusTone.WARNING, true)
+            NodeConnectionBadge.CONNECTING -> Triple(state.connectionStatus.label, StatusTone.INFO, true)
+            NodeConnectionBadge.DISCONNECTED -> Triple(state.connectionStatus.label, StatusTone.MUTED, false)
+            NodeConnectionBadge.ERROR -> Triple(state.connectionStatus.label, StatusTone.NEGATIVE, true)
+        }
     }
 
     ScrupleCard {
@@ -270,12 +280,24 @@ private fun ActiveNodeHeroCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            StatusPill(
-                text = state.connectionStatus.label,
-                tone = statusTone,
-                leadingDot = showDot,
-            )
-            if (state.latencyMs != null && state.connectionStatus == NodeConnectionBadge.CONNECTED) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(ScrupleSpacing.xs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StatusPill(
+                    text = statusLabel,
+                    tone = statusTone,
+                    leadingDot = showDot,
+                )
+                if (isEmbedded) {
+                    StatusPill(
+                        text = "ON-PHONE",
+                        tone = StatusTone.PRIMARY,
+                        icon = Icons.Outlined.PhoneAndroid,
+                    )
+                }
+            }
+            if (state.latencyMs != null && state.connectionStatus == NodeConnectionBadge.CONNECTED && !state.isEmbeddedStarting) {
                 Text(
                     text = "${state.latencyMs} ms",
                     style = MaterialTheme.typography.labelMedium,
@@ -309,11 +331,49 @@ private fun ActiveNodeHeroCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            if (profile?.hasCookieAuth == true) {
+            if (profile?.hasCookieAuth == true || isEmbedded) {
                 StatusPill(
-                    text = "Cookie",
+                    text = if (isEmbedded) "Auto Cookie" else "Cookie",
                     tone = StatusTone.MUTED,
                     icon = Icons.Outlined.Lock,
+                )
+            }
+        }
+
+        // Embedded on-phone node startup / status bar
+        if (isEmbedded && (state.isEmbeddedStarting || !state.embeddedNodeStatus.isNullOrBlank())) {
+            Spacer(modifier = Modifier.height(ScrupleSpacing.sm))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(ScrupleRadius.md))
+                    .background(
+                        (if (state.isEmbeddedStarting) semantic.info else MaterialTheme.colorScheme.primary)
+                            .copy(alpha = ScrupleColors.BadgeTintAlpha),
+                    )
+                    .padding(ScrupleSpacing.sm),
+                horizontalArrangement = Arrangement.spacedBy(ScrupleSpacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (state.isEmbeddedStarting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = semantic.info,
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.PhoneAndroid,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Text(
+                    text = state.embeddedNodeStatus
+                        ?: if (state.isEmbeddedStarting) "Starting on-phone node…" else "On-Phone Node running",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (state.isEmbeddedStarting) semantic.info else MaterialTheme.colorScheme.onSurface,
                 )
             }
         }
@@ -344,8 +404,8 @@ private fun ActiveNodeHeroCard(
             }
         }
 
-        // Error message banner
-        if (!state.errorMessage.isNullOrBlank()) {
+        // Error message banner (suppressed while embedded node is booting)
+        if (!state.errorMessage.isNullOrBlank() && !(isEmbedded && state.isEmbeddedStarting)) {
             Spacer(modifier = Modifier.height(ScrupleSpacing.sm))
             Row(
                 modifier = Modifier
@@ -382,7 +442,7 @@ private fun ActiveNodeHeroCard(
                 shape = RoundedCornerShape(ScrupleRadius.md),
                 contentPadding = PaddingValues(horizontal = ScrupleSpacing.sm),
                 modifier = Modifier
-                    .weight(1.1f)
+                    .weight(1.05f)
                     .height(44.dp),
             ) {
                 Icon(
@@ -394,26 +454,46 @@ private fun ActiveNodeHeroCard(
                 Text("Profiles", maxLines = 1)
             }
 
-            OutlinedButton(
-                onClick = onAddProfile,
-                shape = RoundedCornerShape(ScrupleRadius.md),
-                contentPadding = PaddingValues(horizontal = ScrupleSpacing.sm),
-                modifier = Modifier
-                    .weight(0.95f)
-                    .height(44.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Add,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.size(ScrupleSpacing.xs))
-                Text("Add", maxLines = 1)
+            if (isEmbedded) {
+                OutlinedButton(
+                    onClick = onRestartEmbeddedNode,
+                    enabled = !state.isEmbeddedStarting,
+                    shape = RoundedCornerShape(ScrupleRadius.md),
+                    contentPadding = PaddingValues(horizontal = ScrupleSpacing.sm),
+                    modifier = Modifier
+                        .weight(1.0f)
+                        .height(44.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.RestartAlt,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.size(ScrupleSpacing.xs))
+                    Text("Restart", maxLines = 1)
+                }
+            } else {
+                OutlinedButton(
+                    onClick = onAddProfile,
+                    shape = RoundedCornerShape(ScrupleRadius.md),
+                    contentPadding = PaddingValues(horizontal = ScrupleSpacing.sm),
+                    modifier = Modifier
+                        .weight(0.95f)
+                        .height(44.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.size(ScrupleSpacing.xs))
+                    Text("Add", maxLines = 1)
+                }
             }
 
             Button(
                 onClick = onSyncNow,
-                enabled = !state.isSyncingNow && profile != null,
+                enabled = !state.isSyncingNow && !state.isEmbeddedStarting && profile != null,
                 shape = RoundedCornerShape(ScrupleRadius.md),
                 contentPadding = PaddingValues(horizontal = ScrupleSpacing.sm),
                 modifier = Modifier
@@ -1095,6 +1175,12 @@ private fun NodeProfileBottomSheet(
                                             text = profile.network.label,
                                             tone = networkTone(profile.network),
                                         )
+                                        if (profile.isEmbedded) {
+                                            StatusPill(
+                                                text = "ON-PHONE",
+                                                tone = StatusTone.PRIMARY,
+                                            )
+                                        }
                                     }
                                     Text(
                                         text = profile.rpcUrl,
@@ -1137,6 +1223,7 @@ private fun NodeProfileBottomSheet(
                 }
             } else {
                 // Add / Edit Profile form
+                var isEmbedded by remember(initialDraft) { mutableStateOf(initialDraft.isEmbedded) }
                 var name by remember(initialDraft) { mutableStateOf(initialDraft.name) }
                 var rpcUrl by remember(initialDraft) { mutableStateOf(initialDraft.rpcUrl) }
                 var cookieToken by remember(initialDraft) { mutableStateOf(initialDraft.cookieToken) }
@@ -1148,33 +1235,26 @@ private fun NodeProfileBottomSheet(
                 )
                 HorizontalDivider(color = semantic.hairline)
 
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Profile Name") },
-                    placeholder = { Text("Home ${network.displayName} Node") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                Text(
+                    text = "Node Mode",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                 )
-
-                OutlinedTextField(
-                    value = rpcUrl,
-                    onValueChange = { rpcUrl = it },
-                    label = { Text("RPC Endpoint URL") },
-                    placeholder = { Text("https://node.home.arpa:${network.defaultRpcPort}") },
-                    singleLine = true,
-                    textStyle = ScrupleTextStyles.monoData,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                OutlinedTextField(
-                    value = cookieToken,
-                    onValueChange = { cookieToken = it },
-                    label = { Text("RPC Cookie / Auth Token") },
-                    placeholder = { Text("64-char hex from <data-dir>/.cookie") },
-                    singleLine = true,
-                    textStyle = ScrupleTextStyles.monoData,
-                    modifier = Modifier.fillMaxWidth(),
+                SegmentedTabs(
+                    options = listOf("On-Phone Node", "Remote RPC"),
+                    selectedIndex = if (isEmbedded) 0 else 1,
+                    onSelect = { idx ->
+                        val nextEmbedded = idx == 0
+                        if (nextEmbedded != isEmbedded) {
+                            isEmbedded = nextEmbedded
+                            if (nextEmbedded) {
+                                rpcUrl = "http://127.0.0.1:${network.defaultRpcPort}"
+                                cookieToken = ""
+                                if (name.isBlank()) {
+                                    name = "On-Phone ${network.displayName}"
+                                }
+                            }
+                        }
+                    },
                 )
 
                 Text(
@@ -1187,11 +1267,79 @@ private fun NodeProfileBottomSheet(
                     onSelect = { idx ->
                         val nextNetwork = NodeNetworkBadge.entries[idx]
                         if (nextNetwork != network) {
-                            rpcUrl = swapDefaultRpcPort(rpcUrl, network, nextNetwork)
+                            rpcUrl = if (isEmbedded) {
+                                "http://127.0.0.1:${nextNetwork.defaultRpcPort}"
+                            } else {
+                                swapDefaultRpcPort(rpcUrl, network, nextNetwork)
+                            }
+                            if (isEmbedded && name == "On-Phone ${network.displayName}") {
+                                name = "On-Phone ${nextNetwork.displayName}"
+                            }
                             network = nextNetwork
                         }
                     },
                 )
+
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Profile Name") },
+                    placeholder = {
+                        Text(
+                            if (isEmbedded) {
+                                "On-Phone ${network.displayName}"
+                            } else {
+                                "Home ${network.displayName} Node"
+                            },
+                        )
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                if (isEmbedded) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(ScrupleRadius.md))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .padding(ScrupleSpacing.sm),
+                        horizontalArrangement = Arrangement.spacedBy(ScrupleSpacing.sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PhoneAndroid,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "Runs a pruned Scruple full node directly on your phone (127.0.0.1:${network.defaultRpcPort}). RPC cookie authentication is managed automatically.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = rpcUrl,
+                        onValueChange = { rpcUrl = it },
+                        label = { Text("RPC Endpoint URL") },
+                        placeholder = { Text("https://node.home.arpa:${network.defaultRpcPort}") },
+                        singleLine = true,
+                        textStyle = ScrupleTextStyles.monoData,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    OutlinedTextField(
+                        value = cookieToken,
+                        onValueChange = { cookieToken = it },
+                        label = { Text("RPC Cookie / Auth Token") },
+                        placeholder = { Text("64-char hex from <data-dir>/.cookie") },
+                        singleLine = true,
+                        textStyle = ScrupleTextStyles.monoData,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
 
                 if (!testConnectionResult.isNullOrBlank()) {
                     Text(
@@ -1201,30 +1349,41 @@ private fun NodeProfileBottomSheet(
                     )
                 }
 
+                val effectiveName = name.trim().ifBlank {
+                    if (isEmbedded) "On-Phone ${network.displayName}" else ""
+                }
+                val effectiveRpcUrl = if (isEmbedded) {
+                    "http://127.0.0.1:${network.defaultRpcPort}"
+                } else {
+                    rpcUrl.trim()
+                }
                 val currentDraft = NodeProfileDraft(
                     id = initialDraft.id,
-                    name = name.trim(),
-                    rpcUrl = rpcUrl.trim(),
-                    cookieToken = cookieToken.trim(),
+                    name = effectiveName,
+                    rpcUrl = effectiveRpcUrl,
+                    cookieToken = if (isEmbedded) "" else cookieToken.trim(),
                     network = network,
+                    isEmbedded = isEmbedded,
                 )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(ScrupleSpacing.sm),
                 ) {
-                    OutlinedButton(
-                        onClick = { onTestProfile(currentDraft) },
-                        enabled = !isTestingConnection && currentDraft.rpcUrl.isNotBlank(),
-                        shape = RoundedCornerShape(ScrupleRadius.md),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(ScrupleSpacing.minTouchTarget),
-                    ) {
-                        if (isTestingConnection) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        } else {
-                            Text("Test")
+                    if (!isEmbedded) {
+                        OutlinedButton(
+                            onClick = { onTestProfile(currentDraft) },
+                            enabled = !isTestingConnection && currentDraft.rpcUrl.isNotBlank(),
+                            shape = RoundedCornerShape(ScrupleRadius.md),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(ScrupleSpacing.minTouchTarget),
+                        ) {
+                            if (isTestingConnection) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            } else {
+                                Text("Test")
+                            }
                         }
                     }
                     Button(
@@ -1235,7 +1394,7 @@ private fun NodeProfileBottomSheet(
                             .weight(1.4f)
                             .height(ScrupleSpacing.minTouchTarget),
                     ) {
-                        Text("Save Profile")
+                        Text(if (isEmbedded) "Save On-Phone Node" else "Save Profile")
                     }
                 }
             }

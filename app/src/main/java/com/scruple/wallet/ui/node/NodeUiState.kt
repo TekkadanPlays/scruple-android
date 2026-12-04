@@ -47,8 +47,9 @@ data class NodeProfileItemUi(
     val isLoopback: Boolean,
     val isActive: Boolean,
     val cookieToken: String = "",
+    val isEmbedded: Boolean = false,
 ) {
-    val showPlaintextHttpWarning: Boolean get() = !isHttps && !isLoopback
+    val showPlaintextHttpWarning: Boolean get() = !isEmbedded && !isHttps && !isLoopback
 }
 
 @Immutable
@@ -58,6 +59,7 @@ data class NodeProfileDraft(
     val rpcUrl: String = "",
     val cookieToken: String = "",
     val network: NodeNetworkBadge = NodeNetworkBadge.TESTNET,
+    val isEmbedded: Boolean = false,
 )
 
 @Immutable
@@ -139,6 +141,9 @@ data class NodeUiState(
     val screenCaptureProtectionEnabled: Boolean = true,
     val isTestingConnection: Boolean = false,
     val testConnectionResult: String? = null,
+    val isEmbeddedNode: Boolean = false,
+    val embeddedNodeStatus: String? = null,
+    val isEmbeddedStarting: Boolean = false,
 ) {
     val storageModeLabel: String
         get() = when {
@@ -171,4 +176,5 @@ data class NodeActions(
     val onUnbanPeer: (String) -> Unit = {},
     val onThemeChanged: (ThemeOption) -> Unit = {},
     val onScreenCaptureProtectionChanged: (Boolean) -> Unit = {},
+    val onRestartEmbeddedNode: () -> Unit = {},
 )

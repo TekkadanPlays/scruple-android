@@ -262,4 +262,80 @@ class MinerAndNodeScreenshotTest {
             swapDefaultRpcPort("https://custom.node:9999", NodeNetworkBadge.MAINNET, NodeNetworkBadge.TESTNET),
         )
     }
+
+    @Test
+    fun embeddedOnPhoneNodeHeroDisplaysStatusAndRestartAndHidesErrorWhileStarting() {
+        var restartClicks = 0
+        val embeddedProfile = NodeProfileItemUi(
+            id = "default-localhost-testnet",
+            name = "On-Phone Testnet",
+            rpcUrl = "http://127.0.0.1:28332",
+            network = NodeNetworkBadge.TESTNET,
+            hasCookieAuth = true,
+            isHttps = false,
+            isLoopback = true,
+            isActive = true,
+            isEmbedded = true,
+        )
+        val embeddedState = sampleConnectedNodeState(selectedTab = NodeSubTab.BLOCKS).copy(
+            activeProfile = embeddedProfile,
+            profiles = listOf(embeddedProfile),
+            isEmbeddedNode = true,
+            embeddedNodeStatus = "On-Phone Node · Pruned (1,000 blks)",
+            isEmbeddedStarting = false,
+        )
+
+        composeRule.setContent {
+            ScrupleTheme(darkTheme = true) {
+                NodeScreen(
+                    state = embeddedState,
+                    actions = NodeActions(onRestartEmbeddedNode = { restartClicks++ }),
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("ON-PHONE").assertIsDisplayed()
+        composeRule.onNodeWithText("On-Phone Node · Pruned (1,000 blks)").assertIsDisplayed()
+        composeRule.onNodeWithText("Restart").assertIsDisplayed().performClick()
+        assertEquals(1, restartClicks)
+
+        val png = ComposeScreenshotCapture.capture(composeRule, "node_on_phone_dark.png")
+        assertTrue(png.exists() && png.length() > 1_000L)
+        saveToBrain(png, "node_on_phone_dark.png")
+    }
+
+    @Test
+    fun embeddedNodeStartingStateShowsStartingPillAndSuppressesTransientError() {
+        val embeddedProfile = NodeProfileItemUi(
+            id = "default-localhost-testnet",
+            name = "On-Phone Testnet",
+            rpcUrl = "http://127.0.0.1:28332",
+            network = NodeNetworkBadge.TESTNET,
+            hasCookieAuth = true,
+            isHttps = false,
+            isLoopback = true,
+            isActive = true,
+            isEmbedded = true,
+        )
+        val bootingState = NodeUiState(
+            activeProfile = embeddedProfile,
+            profiles = listOf(embeddedProfile),
+            connectionStatus = NodeConnectionBadge.DISCONNECTED,
+            errorMessage = "Connection refused",
+            isEmbeddedNode = true,
+            embeddedNodeStatus = "Starting on-phone node…",
+            isEmbeddedStarting = true,
+        )
+
+        composeRule.setContent {
+            ScrupleTheme(darkTheme = true) {
+                NodeScreen(state = bootingState)
+            }
+        }
+
+        composeRule.onNodeWithText("STARTING").assertIsDisplayed()
+        composeRule.onNodeWithText("ON-PHONE").assertIsDisplayed()
+        composeRule.onNodeWithText("Starting on-phone node…").assertIsDisplayed()
+        composeRule.onNodeWithText("Connection refused").assertDoesNotExist()
+    }
 }

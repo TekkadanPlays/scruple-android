@@ -17,6 +17,8 @@ import com.scruple.wallet.data.store.FileWalletStore
 import com.scruple.wallet.miner.MinerController
 import com.scruple.wallet.miner.pow.MemoryGuard
 import com.scruple.wallet.miner.pow.RandomXHasher
+import com.scruple.wallet.network.node.EmbeddedNodeBackend
+import com.scruple.wallet.network.node.EmbeddedNodeController
 import com.scruple.wallet.network.node.NodeManager
 import com.scruple.wallet.network.rpc.ScrupleRpcClient
 import com.scruple.wallet.ui.coins.CoinsSegment
@@ -87,6 +89,7 @@ class MainViewModelTest {
             availableRamBytes = 4L * 1024L * 1024L * 1024L,
             lowMemory = false,
         ),
+        embeddedNodeController: EmbeddedNodeController? = null,
     ): Pair<AppContainer, MainViewModel> {
         val dsFile = tempFolder.newFile("vm_settings_${System.nanoTime()}.preferences_pb")
         dsFile.delete()
@@ -98,6 +101,7 @@ class MainViewModelTest {
         val nodeManager = NodeManager(
             store = settingsRepo,
             clientFactory = { profile -> ScrupleRpcClient(profile.toEndpointConfig()) },
+            embeddedNodeController = embeddedNodeController,
         )
         val walletsDir = File(tempFolder.root, "wallets_${System.nanoTime()}").apply { mkdirs() }
         val walletStore = FileWalletStore(walletsDir = walletsDir, sqisignBackend = FakeSqisignBackend)
@@ -471,6 +475,71 @@ class MainViewModelTest {
                 vm.coinsUiState.value.multisig.activeVault?.vaultAddress?.startsWith("dxsl1z") == true &&
                 vm.nodeUiState.value.activeProfile?.network == NodeNetworkBadge.DEVNET
         }
+    }
+
+    @Test
+    fun embeddedNodeStatusAndRestartActionWorkThroughMainViewModel() = runBlocking {
+        val starts = AtomicReference(0)
+        val activeCookie = AtomicReference("")
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val method = Json.parseToJsonElement(request.body.readUtf8())
+                    .jsonObject["method"]!!.jsonPrimitive.content
+                return when (method) {
+                    "info" -> okJson(
+                        """{"height":8,"header_height":8,"tip_hash":"${"aa".repeat(32)}","genesis_hash":"a87510c9982f68cadc8afadd628eee851bc7ac21fb4907363bf01b583699f34b","mempool_len":0,"mempool_bytes":0,"utxo_count":0,"pruned_below_height":0,"next_target_bits":"0x1f0fffff","peers":[],"connected_peers":0,"ban_count":0,"network":"testnet","coinbase_maturity":6,"block_reward":100000000,"dust_floor":5000,"txindex":false,"clock_skew_warnings":0,"dsproof_count":0}"""
+                    )
+                    "mempool" -> okJson("""{"count":0,"bytes":0,"txs":[]}""")
+                    "peers", "ban_list", "dsproofs" -> okJson("[]")
+                    "get_headers" -> okJson("""{"tip_height":8,"headers":[]}""")
+                    else -> okJson("{}")
+                }
+            }
+        }
+        val fakeBackend = object : EmbeddedNodeBackend {
+            @Volatile private var running = false
+            @Volatile private var net: String? = null
+            override fun isAvailable(): Boolean = true
+            override fun startNode(network: String, dataDir: String, rpcPort: Int, p2pPort: Int, pruneBlocks: Int): String {
+                val n = starts.get() + 1
+                starts.set(n)
+                running = true
+                net = network
+                val tok = "embedded_tok_$n"
+                activeCookie.set(tok)
+                return tok
+            }
+            override fun stopNode() { running = false }
+            override fun isRunning(): Boolean = running
+            override fun getActiveNetwork(): String? = net
+            override fun getRpcPort(): Int = server.port
+            override fun getRpcCookie(): String? = activeCookie.get()
+            override fun getLastError(): String? = null
+        }
+
+        val controller = EmbeddedNodeController(
+            baseDataDir = File(tempFolder.root, "vm_embedded_node"),
+            backend = fakeBackend,
+        )
+        val (container, vm) = createContainer(embeddedNodeController = controller)
+        container.initialize(seedDefaultNodeIfEmpty = true)
+
+        vm.nodeActions.onSaveProfile(
+            NodeProfileDraft(
+                name = "Phone Testnet",
+                network = NodeNetworkBadge.TESTNET,
+                isEmbedded = true,
+            ),
+        )
+        waitUntil {
+            vm.nodeUiState.value.isEmbeddedNode &&
+                vm.nodeUiState.value.connectionStatus == NodeConnectionBadge.CONNECTED &&
+                vm.nodeUiState.value.embeddedNodeStatus?.contains("On-Phone Node") == true
+        }
+        val startsBeforeRestart = starts.get()
+        vm.nodeActions.onRestartEmbeddedNode()
+        waitUntil { starts.get() > startsBeforeRestart && !vm.nodeUiState.value.isSyncingNow }
+        assertTrue(vm.nodeUiState.value.isEmbeddedNode)
     }
 
     private fun okJson(resultJson: String): MockResponse =

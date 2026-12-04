@@ -17,6 +17,7 @@ import kotlin.math.ceil
 enum class NetworkType(
     val rpcName: String,
     val displayLabel: String,
+    val displayName: String,
     val defaultP2pPort: Int,
     val defaultRpcPort: Int,
     val bech32mHrp: String,
@@ -25,6 +26,7 @@ enum class NetworkType(
     MAINNET(
         rpcName = "mainnet",
         displayLabel = "MAINNET",
+        displayName = "Mainnet",
         defaultP2pPort = 18333,
         defaultRpcPort = 18332,
         bech32mHrp = "xsl",
@@ -33,6 +35,7 @@ enum class NetworkType(
     TESTNET(
         rpcName = "testnet",
         displayLabel = "TESTNET",
+        displayName = "Testnet",
         defaultP2pPort = 28333,
         defaultRpcPort = 28332,
         bech32mHrp = "txsl",
@@ -41,6 +44,7 @@ enum class NetworkType(
     DEVNET(
         rpcName = "devnet",
         displayLabel = "DEVNET",
+        displayName = "Devnet",
         defaultP2pPort = 18333,
         defaultRpcPort = 18332,
         bech32mHrp = "dxsl",
@@ -53,9 +57,10 @@ enum class NetworkType(
     }
 }
 
-/** Whether the profile points to a remote/LAN RPC server or a local loopback node. */
+/** Whether the profile runs the built-in on-phone node, a remote/LAN RPC server, or a manually managed localhost daemon. */
 @Serializable
 enum class NodeMode {
+    EMBEDDED,
     REMOTE,
     LOCALHOST
 }
@@ -101,6 +106,31 @@ data class NodeProfile(
     val hasPlaintextHttpWarning: Boolean
         get() = !isHttps && !isLoopback
 
+    /**
+     * True when this profile should be automatically started and cookie-authenticated by the
+     * in-process [EmbeddedNodeController] (`NodeMode.EMBEDDED` or legacy unauthenticated seeded
+     * default localhost profiles from earlier APK installs).
+     */
+    val isEmbeddedManaged: Boolean
+        get() = mode == NodeMode.EMBEDDED ||
+            (mode == NodeMode.LOCALHOST &&
+                authToken.isBlank() &&
+                isLoopback &&
+                (id.startsWith("localhost-") || id.startsWith("default-localhost-")))
+
+    /** Upgrades pre-embedded default localhost profiles seamlessly in place on APK upgrade. */
+    fun upgradeIfLegacyDefault(): NodeProfile {
+        if (mode == NodeMode.LOCALHOST && isEmbeddedManaged) {
+            val upgradedName = if (name.startsWith("Localhost")) {
+                "On-Phone ${network.displayName}"
+            } else {
+                name
+            }
+            return copy(mode = NodeMode.EMBEDDED, name = upgradedName)
+        }
+        return this
+    }
+
     fun toEndpointConfig(): RpcEndpointConfig = RpcEndpointConfig(
         baseUrl = rpcUrl,
         authToken = authToken,
@@ -117,13 +147,16 @@ data class NodeProfile(
 
         fun defaultLocalhost(network: NetworkType = NetworkType.MAINNET): NodeProfile = NodeProfile(
             id = "localhost-${network.rpcName}",
-            name = "Localhost (${network.displayLabel})",
+            name = "On-Phone ${network.displayName}",
             rpcUrl = "http://127.0.0.1:${network.defaultRpcPort}",
             network = network,
-            mode = NodeMode.LOCALHOST,
+            mode = NodeMode.EMBEDDED,
             authToken = "",
             pollIntervalSecs = DEFAULT_POLL_INTERVAL_SECS
         )
+
+        fun defaultEmbedded(network: NetworkType = NetworkType.MAINNET): NodeProfile =
+            defaultLocalhost(network)
     }
 }
 

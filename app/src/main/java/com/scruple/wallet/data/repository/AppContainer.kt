@@ -9,8 +9,10 @@ import com.scruple.wallet.data.store.WalletStore
 import com.scruple.wallet.miner.MinerController
 import com.scruple.wallet.miner.pow.NativeRandomXHasher
 import com.scruple.wallet.miner.pow.RandomXHasher
+import com.scruple.wallet.network.node.EmbeddedNodeController
 import com.scruple.wallet.network.node.NetworkType
 import com.scruple.wallet.network.node.NodeManager
+import com.scruple.wallet.network.node.NodeMode
 import com.scruple.wallet.network.node.NodeProfile
 import com.scruple.wallet.network.rpc.ScrupleRpcApi
 import com.scruple.wallet.network.rpc.ScrupleRpcClient
@@ -32,23 +34,34 @@ class AppContainer(
     val walletRepository: WalletRepository,
     val minerController: MinerController,
     val minerRepository: MinerRepository,
+    val embeddedNodeController: EmbeddedNodeController? = null,
 ) {
     /**
      * Load persisted node profiles and wallet metadata from disk.
-     * Optionally seeds default localhost profiles (`Mainnet` active + `Testnet` 1-tap ready)
-     * when [seedDefaultNodeIfEmpty] is `true` and no saved profiles exist yet.
+     * Optionally seeds default on-phone embedded profiles (`Mainnet` active + `Testnet` 1-tap ready)
+     * when [seedDefaultNodeIfEmpty] is `true` and no saved profiles exist yet, and upgrades any
+     * legacy unauthenticated default localhost profiles to [NodeMode.EMBEDDED].
      */
     suspend fun initialize(seedDefaultNodeIfEmpty: Boolean = false) {
         val nodeState = nodeManager.initialize()
         if (seedDefaultNodeIfEmpty && nodeState.profiles.isEmpty()) {
             nodeManager.addOrUpdateProfile(
-                NodeProfile.defaultLocalhost(NetworkType.MAINNET),
+                NodeProfile.defaultEmbedded(NetworkType.MAINNET),
                 activate = true,
             )
             nodeManager.addOrUpdateProfile(
-                NodeProfile.defaultLocalhost(NetworkType.TESTNET),
+                NodeProfile.defaultEmbedded(NetworkType.TESTNET),
                 activate = false,
             )
+        } else if (seedDefaultNodeIfEmpty && embeddedNodeController != null) {
+            for (profile in nodeState.profiles) {
+                if (profile.mode == NodeMode.LOCALHOST && profile.isEmbeddedManaged) {
+                    nodeManager.addOrUpdateProfile(
+                        profile.upgradeIfLegacyDefault(),
+                        activate = nodeState.activeProfile?.id == profile.id,
+                    )
+                }
+            }
         }
         walletRepository.initialize()
     }
@@ -58,15 +71,17 @@ class AppContainer(
         nodeManager.startPolling(scope)
     }
 
-    /** Stop polling, halt active mining, release service providers, and lock the wallet. */
+    /** Stop polling, halt active mining, shut down any embedded node, and lock the wallet. */
     suspend fun close() {
         nodeManager.stopPolling()
         minerRepository.release()
+        embeddedNodeController?.stop()
         walletRepository.lockWallet()
     }
 
     companion object {
         private const val WALLETS_DIR_NAME = "wallets"
+        private const val NODE_DATA_DIR_NAME = "node"
 
         @Volatile
         private var instance: AppContainer? = null
@@ -85,6 +100,9 @@ class AppContainer(
             clientFactory: (NodeProfile) -> ScrupleRpcApi = { profile ->
                 ScrupleRpcClient(profile.toEndpointConfig())
             },
+            embeddedNodeController: EmbeddedNodeController? = EmbeddedNodeController(
+                baseDataDir = File(context.applicationContext.filesDir, NODE_DATA_DIR_NAME),
+            ),
             useForegroundService: Boolean = true,
         ): AppContainer {
             val appContext = context.applicationContext
@@ -92,6 +110,7 @@ class AppContainer(
             val nodeManager = NodeManager(
                 store = settingsRepository,
                 clientFactory = clientFactory,
+                embeddedNodeController = embeddedNodeController,
             )
             val walletsDir = File(appContext.filesDir, WALLETS_DIR_NAME)
             val walletStore = FileWalletStore(
@@ -122,6 +141,7 @@ class AppContainer(
                 walletRepository = walletRepository,
                 minerController = minerController,
                 minerRepository = minerRepository,
+                embeddedNodeController = embeddedNodeController,
             )
         }
     }

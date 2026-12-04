@@ -3,6 +3,8 @@ package com.scruple.wallet.network.node
 import com.scruple.wallet.network.dto.AddPeerResultDto
 import com.scruple.wallet.network.dto.ChainInfoDto
 import com.scruple.wallet.network.dto.RpcException
+import com.scruple.wallet.network.rpc.RpcAuthMode
+import com.scruple.wallet.network.rpc.RpcEndpointConfig
 import com.scruple.wallet.network.rpc.ScrupleRpcApi
 import com.scruple.wallet.network.rpc.ScrupleRpcClient
 import kotlinx.coroutines.CancellationException
@@ -30,6 +32,7 @@ class NodeManager(
     private val clientFactory: (NodeProfile) -> ScrupleRpcApi = { profile ->
         ScrupleRpcClient(profile.toEndpointConfig())
     },
+    private val embeddedNodeController: EmbeddedNodeController? = null,
     private val clockEpochMs: () -> Long = { System.currentTimeMillis() },
     private val recentBlocksLimit: Int = DEFAULT_RECENT_BLOCKS_LIMIT
 ) {
@@ -39,20 +42,39 @@ class NodeManager(
     private val _activeClient = MutableStateFlow<ScrupleRpcApi?>(null)
     val activeClient: StateFlow<ScrupleRpcApi?> = _activeClient.asStateFlow()
 
+    private val idleEmbeddedState = MutableStateFlow(EmbeddedNodeState())
+    val embeddedNodeState: StateFlow<EmbeddedNodeState>
+        get() = embeddedNodeController?.state ?: idleEmbeddedState
+
+    val hasEmbeddedNodeSupport: Boolean
+        get() = embeddedNodeController != null
+
     private val syncMutex = Mutex()
     private var pollingJob: Job? = null
     private var pollingScope: CoroutineScope? = null
 
     /**
-     * Loads persisted node profiles and active node ID from [store]. If no profiles exist yet,
-     * leaves the list empty (callers may seed a default localhost or remote profile).
+     * Loads persisted node profiles and active node ID from [store]. When an
+     * [embeddedNodeController] is attached, transparently upgrades legacy default localhost
+     * profiles to [NodeMode.EMBEDDED].
      */
     suspend fun initialize(): NodeConnectionState {
-        val savedProfiles = store.loadNodeProfiles()
+        val rawProfiles = store.loadNodeProfiles()
         val savedActiveId = store.loadActiveNodeId()
-        val resolvedActive = savedProfiles.firstOrNull { it.id == savedActiveId }
-            ?: savedProfiles.firstOrNull()
-        applyProfilesState(savedProfiles, resolvedActive)
+        val upgradedProfiles = if (embeddedNodeController != null) {
+            rawProfiles.map { it.upgradeIfLegacyDefault() }
+        } else {
+            rawProfiles
+        }
+        val resolvedActive = upgradedProfiles.firstOrNull { it.id == savedActiveId }
+            ?: upgradedProfiles.firstOrNull()
+        if (upgradedProfiles != rawProfiles) {
+            store.saveNodeProfiles(upgradedProfiles, resolvedActive?.id)
+        }
+        applyProfilesState(upgradedProfiles, resolvedActive)
+        if (resolvedActive != null) {
+            prepareBackendForProfile(resolvedActive)
+        }
         return _state.value
     }
 
@@ -78,6 +100,7 @@ class NodeManager(
         val activeChanged = current.activeProfile != nextActive
         applyProfilesState(updatedList, nextActive, resetChainData = activeChanged)
         if (activeChanged) {
+            prepareBackendForProfile(nextActive)
             restartPollingIfRunning()
         }
         return _state.value
@@ -93,6 +116,11 @@ class NodeManager(
         store.saveNodeProfiles(updatedList, nextActive?.id)
         applyProfilesState(updatedList, nextActive, resetChainData = wasActive)
         if (wasActive) {
+            if (nextActive != null) {
+                prepareBackendForProfile(nextActive)
+            } else {
+                embeddedNodeController?.stop()
+            }
             restartPollingIfRunning()
         }
         return _state.value
@@ -110,6 +138,7 @@ class NodeManager(
 
         store.saveNodeProfiles(current.profiles, target.id)
         applyProfilesState(current.profiles, target, resetChainData = true)
+        prepareBackendForProfile(target)
         restartPollingIfRunning()
         return Result.success(target)
     }
@@ -165,31 +194,41 @@ class NodeManager(
     /**
      * Immediately polls the active node for chain info, recent block headers, live mempool
      * (and recalculated [FeeRateTiers]), connected peers, ban list, and double-spend proofs.
+     *
+     * For [NodeProfile.isEmbeddedManaged] profiles with an attached [embeddedNodeController],
+     * automatically starts the in-phone node and injects its fresh `.cookie` token before polling.
      */
     suspend fun syncNow(): Result<NodeConnectionState> = syncMutex.withLock {
         val profile = _state.value.activeProfile
             ?: return Result.failure(IllegalStateException("No active node profile configured"))
-        val client = _activeClient.value
-            ?: run {
-                val created = runCatching { clientFactory(profile) }.getOrElse { err ->
-                    _state.update {
-                        it.copy(
-                            status = ConnectionStatus.ERROR,
-                            errorMessage = err.message ?: "Invalid node configuration"
-                        )
-                    }
-                    return Result.failure(err)
-                }
-                _activeClient.value = created
-                created
-            }
 
         if (_state.value.status == ConnectionStatus.DISCONNECTED) {
             _state.update { it.copy(status = ConnectionStatus.CONNECTING, errorMessage = null) }
         }
 
+        val client = resolveClientForProfile(profile).getOrElse { err ->
+            _state.update {
+                it.copy(
+                    status = ConnectionStatus.ERROR,
+                    latencyMs = null,
+                    errorMessage = err.message ?: "Failed to initialize node connection"
+                )
+            }
+            return Result.failure(err)
+        }
+
         val startMs = clockEpochMs()
-        val infoResult = client.getInfo()
+        var infoResult = client.getInfo()
+        // If embedded node rotated its cookie externally, refresh client once and retry.
+        if (infoResult.exceptionOrNull() is RpcException.Unauthorized &&
+            profile.isEmbeddedManaged &&
+            embeddedNodeController != null
+        ) {
+            val refreshedClient = resolveClientForProfile(profile).getOrNull()
+            if (refreshedClient != null) {
+                infoResult = refreshedClient.getInfo()
+            }
+        }
         val latencyMs = (clockEpochMs() - startMs).coerceAtLeast(0L)
 
         val chainInfo = infoResult.getOrElse { err ->
@@ -282,6 +321,97 @@ class NodeManager(
         }
         return result
     }
+
+    /** Restarts the embedded on-phone node for the active profile and refreshes node state. */
+    suspend fun restartEmbeddedNode(): Result<Unit> {
+        val controller = embeddedNodeController
+            ?: return Result.failure(IllegalStateException("On-phone embedded node is not configured"))
+        val profile = _state.value.activeProfile
+            ?: return Result.failure(IllegalStateException("No active node profile configured"))
+        if (!profile.isEmbeddedManaged) {
+            return Result.failure(IllegalStateException("Active profile is a remote node, not an on-phone node"))
+        }
+
+        val preferredPort = preferredPortFor(profile)
+        _state.update { it.copy(status = ConnectionStatus.CONNECTING, errorMessage = null) }
+        val started = controller.restart(profile.network, preferredPort).getOrElse { err ->
+            _state.update {
+                it.copy(
+                    status = ConnectionStatus.ERROR,
+                    errorMessage = err.message ?: "Failed to restart on-phone node"
+                )
+            }
+            return Result.failure(err)
+        }
+        bindEmbeddedClient(profile, started)
+        return syncNow().map { Unit }
+    }
+
+    /** Gracefully stops the embedded on-phone node if running. */
+    suspend fun stopEmbeddedNode() {
+        embeddedNodeController?.stop()
+    }
+
+    private suspend fun prepareBackendForProfile(profile: NodeProfile) {
+        val controller = embeddedNodeController ?: return
+        if (profile.isEmbeddedManaged) {
+            val preferredPort = preferredPortFor(profile)
+            _state.update { it.copy(status = ConnectionStatus.CONNECTING, errorMessage = null) }
+            controller.ensureRunning(profile.network, preferredPort).fold(
+                onSuccess = { started ->
+                    bindEmbeddedClient(profile, started)
+                },
+                onFailure = { err ->
+                    _state.update {
+                        it.copy(
+                            status = ConnectionStatus.ERROR,
+                            errorMessage = err.message ?: "Failed to start on-phone node"
+                        )
+                    }
+                }
+            )
+        } else if (controller.state.value.status != EmbeddedNodeStatus.STOPPED) {
+            controller.stop()
+        }
+    }
+
+    private suspend fun resolveClientForProfile(profile: NodeProfile): Result<ScrupleRpcApi> {
+        val controller = embeddedNodeController
+        if (profile.isEmbeddedManaged && controller != null) {
+            val preferredPort = preferredPortFor(profile)
+            val started = controller.ensureRunning(profile.network, preferredPort)
+                .getOrElse { return Result.failure(it) }
+            return runCatching { bindEmbeddedClient(profile, started) }
+        }
+        val existing = _activeClient.value
+        if (existing != null) return Result.success(existing)
+        return runCatching {
+            clientFactory(profile).also { _activeClient.value = it }
+        }
+    }
+
+    private fun bindEmbeddedClient(profile: NodeProfile, started: StartedEmbeddedNode): ScrupleRpcApi {
+        val currentClient = _activeClient.value
+        val currentCfg = currentClient?.config
+        if (currentClient != null &&
+            currentCfg != null &&
+            currentCfg.baseUrl == started.rpcUrl &&
+            currentCfg.authToken == started.cookie
+        ) {
+            return currentClient
+        }
+        val effectiveProfile = profile.copy(
+            rpcUrl = started.rpcUrl,
+            authToken = started.cookie,
+            authUsername = RpcEndpointConfig.DEFAULT_COOKIE_USERNAME,
+            authMode = RpcAuthMode.BASIC_COOKIE
+        )
+        return clientFactory(effectiveProfile).also { _activeClient.value = it }
+    }
+
+    private fun preferredPortFor(profile: NodeProfile): Int =
+        runCatching { RpcEndpointConfig.parseAndNormalizeUrl(profile.rpcUrl).port }
+            .getOrDefault(profile.network.defaultRpcPort)
 
     private suspend fun refreshPeersAndBans(client: ScrupleRpcApi) {
         val peers = client.getPeers().getOrNull()

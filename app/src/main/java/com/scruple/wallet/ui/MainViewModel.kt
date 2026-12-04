@@ -30,6 +30,8 @@ import com.scruple.wallet.miner.PayoutAddress
 import com.scruple.wallet.miner.pow.MemoryGuard
 import com.scruple.wallet.network.dto.AddressHistoryEntryDto
 import com.scruple.wallet.network.node.ConnectionStatus
+import com.scruple.wallet.network.node.EmbeddedNodeState
+import com.scruple.wallet.network.node.EmbeddedNodeStatus
 import com.scruple.wallet.network.node.NetworkType
 import com.scruple.wallet.network.node.NodeConnectionState
 import com.scruple.wallet.network.node.NodeMode
@@ -229,11 +231,12 @@ class MainViewModel(
 
     val nodeUiState: StateFlow<NodeUiState> = combine(
         container.nodeManager.state,
+        container.nodeManager.embeddedNodeState,
         settingsState,
         _screenCaptureProtection,
         _nodeLocal,
-    ) { nodeState, appSettings, flagSecure, local ->
-        buildNodeUiState(nodeState, appSettings, flagSecure, local)
+    ) { nodeState, embeddedState, appSettings, flagSecure, local ->
+        buildNodeUiState(nodeState, embeddedState, appSettings, flagSecure, local)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
@@ -1641,6 +1644,17 @@ class MainViewModel(
             }
         },
         onTestProfile = { draft ->
+            if (draft.isEmbedded) {
+                val netName = draft.network.displayName
+                val port = draft.network.defaultRpcPort
+                _nodeLocal.update {
+                    it.copy(
+                        isTestingConnection = false,
+                        testConnectionResult = "On-Phone $netName node runs locally in-app (auto-managed 127.0.0.1:$port)",
+                    )
+                }
+                return@NodeActions
+            }
             val candidate = runCatching { draftToNodeProfile(draft) }.getOrElse { err ->
                 _nodeLocal.update {
                     it.copy(isTestingConnection = false, testConnectionResult = "Error: ${err.message}")
@@ -1701,6 +1715,20 @@ class MainViewModel(
         onScreenCaptureProtectionChanged = { enabled ->
             _screenCaptureProtection.value = enabled
             postToast(if (enabled) "Screen-capture protection enabled" else "Screen-capture protection disabled")
+        },
+        onRestartEmbeddedNode = {
+            _nodeLocal.update { it.copy(isSyncingNow = true) }
+            viewModelScope.launch(ioDispatcher) {
+                val res = container.nodeManager.restartEmbeddedNode()
+                if (res.isSuccess && container.walletRepository.state.value.isUnlocked) {
+                    container.walletRepository.syncWallet()
+                }
+                _nodeLocal.update { it.copy(isSyncingNow = false) }
+                res.fold(
+                    onSuccess = { postToast("On-phone node restarted") },
+                    onFailure = { err -> postToast(err.message ?: "Failed to restart on-phone node") },
+                )
+            }
         },
     )
 
@@ -1997,9 +2025,6 @@ class MainViewModel(
     }
 
     private fun draftToNodeProfile(draft: NodeProfileDraft): NodeProfile {
-        val url = draft.rpcUrl.trim()
-        val parsed = RpcEndpointConfig.parseAndNormalizeUrl(url)
-        val isLoopback = RpcEndpointConfig.isLoopbackHost(parsed.host)
         val network = when (draft.network) {
             NodeNetworkBadge.MAINNET -> NetworkType.MAINNET
             NodeNetworkBadge.TESTNET -> NetworkType.TESTNET
@@ -2008,6 +2033,20 @@ class MainViewModel(
         val existing = draft.id?.let { id ->
             container.nodeManager.state.value.profiles.firstOrNull { it.id == id }
         }
+        if (draft.isEmbedded) {
+            return NodeProfile(
+                id = draft.id ?: UUID.randomUUID().toString(),
+                name = draft.name.trim().ifBlank { "On-Phone ${network.displayName}" },
+                rpcUrl = "http://127.0.0.1:${network.defaultRpcPort}",
+                network = network,
+                mode = NodeMode.EMBEDDED,
+                authToken = "",
+                pollIntervalSecs = existing?.pollIntervalSecs ?: NodeProfile.DEFAULT_POLL_INTERVAL_SECS,
+            )
+        }
+        val url = draft.rpcUrl.trim()
+        val parsed = RpcEndpointConfig.parseAndNormalizeUrl(url)
+        val isLoopback = RpcEndpointConfig.isLoopbackHost(parsed.host)
         return NodeProfile(
             id = draft.id ?: UUID.randomUUID().toString(),
             name = draft.name.trim().ifBlank { "${network.displayLabel} Node" },
@@ -2296,6 +2335,7 @@ class MainViewModel(
 
     private fun buildNodeUiState(
         node: NodeConnectionState,
+        embedded: EmbeddedNodeState,
         appSettings: AppSettings,
         flagSecure: Boolean,
         local: NodeLocalState,
@@ -2306,20 +2346,46 @@ class MainViewModel(
                 name = profile.name,
                 rpcUrl = profile.rpcUrl,
                 network = profile.network.toBadge(),
-                hasCookieAuth = profile.hasAuthConfigured,
+                hasCookieAuth = profile.hasAuthConfigured || profile.isEmbeddedManaged,
                 isHttps = profile.isHttps,
                 isLoopback = profile.isLoopback,
                 isActive = profile.id == node.activeProfile?.id,
                 cookieToken = profile.authToken,
+                isEmbedded = profile.isEmbeddedManaged,
             )
         }
         val activeUi = profilesUi.firstOrNull { it.isActive }
-        val statusBadge = when (node.status) {
-            ConnectionStatus.CONNECTED -> NodeConnectionBadge.CONNECTED
-            ConnectionStatus.SYNCING -> NodeConnectionBadge.SYNCING
-            ConnectionStatus.CONNECTING -> NodeConnectionBadge.CONNECTING
-            ConnectionStatus.DISCONNECTED -> NodeConnectionBadge.DISCONNECTED
-            ConnectionStatus.UNAUTHORIZED, ConnectionStatus.ERROR -> NodeConnectionBadge.ERROR
+        val isEmbeddedNode = node.activeProfile?.isEmbeddedManaged == true
+        val isEmbeddedStarting = isEmbeddedNode && embedded.status == EmbeddedNodeStatus.STARTING
+        val embeddedStatusLabel = if (!isEmbeddedNode) {
+            null
+        } else {
+            val activeNetName = node.activeProfile?.network?.displayName ?: "Scruple"
+            when (embedded.status) {
+                EmbeddedNodeStatus.STARTING -> "Starting on-phone $activeNetName node…"
+                EmbeddedNodeStatus.RUNNING -> buildString {
+                    append("On-Phone Node")
+                    if (embedded.pruneBlocks >= 288) {
+                        append(" · Pruned (%,d blks)".format(Locale.US, embedded.pruneBlocks))
+                    }
+                    if (embedded.rpcPort > 0) {
+                        append(" · :${embedded.rpcPort}")
+                    }
+                }
+                EmbeddedNodeStatus.ERROR -> embedded.errorMessage ?: "On-phone node error"
+                EmbeddedNodeStatus.STOPPED -> "On-Phone Node · Stopped"
+            }
+        }
+        val statusBadge = if (isEmbeddedStarting) {
+            NodeConnectionBadge.CONNECTING
+        } else {
+            when (node.status) {
+                ConnectionStatus.CONNECTED -> NodeConnectionBadge.CONNECTED
+                ConnectionStatus.SYNCING -> NodeConnectionBadge.SYNCING
+                ConnectionStatus.CONNECTING -> NodeConnectionBadge.CONNECTING
+                ConnectionStatus.DISCONNECTED -> NodeConnectionBadge.DISCONNECTED
+                ConnectionStatus.UNAUTHORIZED, ConnectionStatus.ERROR -> NodeConnectionBadge.ERROR
+            }
         }
 
         val info = node.chainInfo
@@ -2344,7 +2410,7 @@ class MainViewModel(
             connectionStatus = statusBadge,
             latencyMs = node.latencyMs,
             isSyncingNow = local.isSyncingNow,
-            errorMessage = node.errorMessage ?: node.networkMismatchWarning,
+            errorMessage = if (isEmbeddedStarting) null else (node.errorMessage ?: node.networkMismatchWarning),
             chainHeight = info?.height ?: 0L,
             headerHeight = info?.headerHeight ?: 0L,
             tipHashHex = info?.tipHash.orEmpty(),
@@ -2405,6 +2471,9 @@ class MainViewModel(
             screenCaptureProtectionEnabled = flagSecure,
             isTestingConnection = local.isTestingConnection,
             testConnectionResult = local.testConnectionResult,
+            isEmbeddedNode = isEmbeddedNode,
+            embeddedNodeStatus = embeddedStatusLabel,
+            isEmbeddedStarting = isEmbeddedStarting,
         )
     }
 

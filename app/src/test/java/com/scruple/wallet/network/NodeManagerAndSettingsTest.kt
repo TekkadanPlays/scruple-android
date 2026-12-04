@@ -8,12 +8,20 @@ import com.scruple.wallet.network.dto.MempoolEntryDto
 import com.scruple.wallet.network.dto.MempoolSummaryDto
 import com.scruple.wallet.network.dto.RpcException
 import com.scruple.wallet.network.node.ConnectionStatus
+import com.scruple.wallet.network.node.EmbeddedNodeBackend
+import com.scruple.wallet.network.node.EmbeddedNodeController
+import com.scruple.wallet.network.node.EmbeddedNodeStatus
 import com.scruple.wallet.network.node.FeeRateTiers
+import com.scruple.wallet.network.node.InMemoryNodeProfileStore
 import com.scruple.wallet.network.node.NetworkType
 import com.scruple.wallet.network.node.NodeManager
 import com.scruple.wallet.network.node.NodeMode
 import com.scruple.wallet.network.node.NodeProfile
 import com.scruple.wallet.network.rpc.RpcAuthMode
+import com.scruple.wallet.network.rpc.ScrupleRpcClient
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -316,6 +324,147 @@ class NodeManagerAndSettingsTest {
         val authFail = manager.syncNow()
         assertTrue(authFail.isFailure)
         assertEquals(ConnectionStatus.UNAUTHORIZED, manager.state.value.status)
+    }
+
+    @Test
+    fun embeddedNodeAutoStartsInjectsCookieSwitchesNetworkAndStopsOnRemote() = runTest {
+        val activeCookie = AtomicReference("")
+        val activeNetwork = AtomicReference("mainnet")
+        val startCount = AtomicInteger(0)
+        val stopCount = AtomicInteger(0)
+        val startedDataDirs = mutableListOf<String>()
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val expectedAuth = ScrupleRpcClient.formatBasicAuthHeader(token = activeCookie.get())
+                if (request.getHeader("Authorization") != expectedAuth) {
+                    return MockResponse()
+                        .setResponseCode(401)
+                        .setBody("""{"ok":false,"error":"unauthorized: cookie mismatch"}""")
+                }
+                val method = Json.parseToJsonElement(request.body.readUtf8())
+                    .jsonObject["method"]!!.jsonPrimitive.content
+                val net = activeNetwork.get()
+                return when (method) {
+                    "info" -> okJson(
+                        """{"height":12,"header_height":12,"tip_hash":"${"aa".repeat(32)}","genesis_hash":"${"bb".repeat(32)}","mempool_len":0,"mempool_bytes":0,"utxo_count":1,"pruned_below_height":0,"next_target_bits":"0x1f0fffff","peers":[],"connected_peers":1,"ban_count":0,"network":"$net","coinbase_maturity":6,"block_reward":100000000,"dust_floor":5000,"txindex":false,"clock_skew_warnings":0,"dsproof_count":0}"""
+                    )
+                    "mempool" -> okJson("""{"count":0,"bytes":0,"txs":[]}""")
+                    "peers", "ban_list", "dsproofs" -> okJson("[]")
+                    "get_headers" -> okJson("""{"tip_height":12,"headers":[]}""")
+                    else -> okJson("{}")
+                }
+            }
+        }
+
+        val fakeBackend = object : EmbeddedNodeBackend {
+            @Volatile private var running = false
+            @Volatile private var currentNet: String? = null
+            @Volatile private var currentCookie: String? = null
+
+            override fun isAvailable(): Boolean = true
+
+            override fun startNode(
+                network: String,
+                dataDir: String,
+                rpcPort: Int,
+                p2pPort: Int,
+                pruneBlocks: Int
+            ): String {
+                val n = startCount.incrementAndGet()
+                val cookie = "cookie_${network}_$n"
+                running = true
+                currentNet = network
+                currentCookie = cookie
+                activeNetwork.set(network)
+                activeCookie.set(cookie)
+                startedDataDirs.add(dataDir)
+                return cookie
+            }
+
+            override fun stopNode() {
+                stopCount.incrementAndGet()
+                running = false
+                currentNet = null
+                currentCookie = null
+            }
+
+            override fun isRunning(): Boolean = running
+            override fun getActiveNetwork(): String? = currentNet
+            override fun getRpcPort(): Int = server.port
+            override fun getRpcCookie(): String? = currentCookie
+            override fun getLastError(): String? = null
+        }
+
+        val baseDir = File(tempFolder.root, "embedded_node_test")
+        val controller = EmbeddedNodeController(
+            baseDataDir = baseDir,
+            backend = fakeBackend,
+            defaultPruneBlocks = 1_000,
+        )
+
+        // Seed a legacy NodeMode.LOCALHOST default profile (simulating APK upgrade from previous install!)
+        val legacyMainnet = NodeProfile(
+            id = "localhost-mainnet",
+            name = "Localhost (MAINNET)",
+            rpcUrl = "http://127.0.0.1:18332",
+            network = NetworkType.MAINNET,
+            mode = NodeMode.LOCALHOST,
+            authToken = "",
+        )
+        val testnetEmbedded = NodeProfile.defaultLocalhost(NetworkType.TESTNET)
+        val remoteProfile = NodeProfile(
+            id = "remote-vps",
+            name = "Remote VPS",
+            rpcUrl = "https://node.example.com:18332",
+            network = NetworkType.MAINNET,
+            mode = NodeMode.REMOTE,
+            authToken = "remote-token",
+        )
+        val store = InMemoryNodeProfileStore(
+            initialProfiles = listOf(legacyMainnet, testnetEmbedded, remoteProfile),
+            initialActiveId = legacyMainnet.id,
+        )
+        val manager = NodeManager(
+            store = store,
+            embeddedNodeController = controller,
+        )
+
+        // 1. initialize() upgrades legacy default localhost profile -> EMBEDDED and auto-starts Mainnet!
+        val initState = manager.initialize()
+        assertEquals(NodeMode.EMBEDDED, initState.activeProfile?.mode)
+        assertEquals("On-Phone Mainnet", initState.activeProfile?.name)
+        assertEquals(EmbeddedNodeStatus.RUNNING, manager.embeddedNodeState.value.status)
+        assertEquals(NetworkType.MAINNET, manager.embeddedNodeState.value.activeNetwork)
+        assertEquals(1, startCount.get())
+        assertTrue(startedDataDirs.last().endsWith("/mainnet"))
+
+        // 2. syncNow() authenticates using the injected fresh cookie
+        val syncedMainnet = manager.syncNow().getOrThrow()
+        assertEquals(ConnectionStatus.CONNECTED, syncedMainnet.status)
+        assertEquals("mainnet", syncedMainnet.chainInfo?.network)
+
+        // 3. Switch to Testnet embedded profile -> starts Testnet in isolated testnet/ dir with new cookie
+        manager.setActiveProfile(testnetEmbedded.id).getOrThrow()
+        assertEquals(NetworkType.TESTNET, manager.embeddedNodeState.value.activeNetwork)
+        assertEquals(2, startCount.get())
+        assertTrue(startedDataDirs.last().endsWith("/testnet"))
+        val syncedTestnet = manager.syncNow().getOrThrow()
+        assertEquals(ConnectionStatus.CONNECTED, syncedTestnet.status)
+        assertEquals("testnet", syncedTestnet.chainInfo?.network)
+
+        // 4. restartEmbeddedNode() stops & restarts with fresh cookie
+        val prevCookie = activeCookie.get()
+        assertTrue(manager.restartEmbeddedNode().isSuccess)
+        assertEquals(3, startCount.get())
+        assertTrue(stopCount.get() >= 1)
+        assertFalse(prevCookie == activeCookie.get())
+
+        // 5. Switch to REMOTE profile -> stops embedded node cleanly
+        val stopsBeforeRemote = stopCount.get()
+        manager.setActiveProfile(remoteProfile.id).getOrThrow()
+        assertEquals(EmbeddedNodeStatus.STOPPED, manager.embeddedNodeState.value.status)
+        assertEquals(stopsBeforeRemote + 1, stopCount.get())
     }
 
     // -----------------------------------------------------------------------

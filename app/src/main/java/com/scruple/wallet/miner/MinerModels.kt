@@ -13,6 +13,12 @@ enum class MiningMode {
     SINGLE_BLOCK,
 }
 
+/** Whether the active miner targets a direct node (`SOLO`) or an open `scruple-pool-v1` server (`POOL`). */
+enum class MinerTargetMode {
+    SOLO,
+    POOL,
+}
+
 /**
  * Lifecycle and health status of the mobile RandomX miner.
  */
@@ -72,6 +78,38 @@ data class MinerConfig(
 }
 
 /**
+ * Configuration for an open `scruple-pool-v1` WebSocket pool mining session.
+ */
+data class PoolMiningConfig(
+    val poolId: String = "",
+    val poolName: String = "",
+    val poolUrl: String,
+    val workerName: String = "android",
+    val rewardAddress: String,
+    val threads: Int = MinerConfig.defaultThreads(),
+    val fullMemory: Boolean = false,
+    val requireCharging: Boolean = true,
+    val pauseOnThermalThrottle: Boolean = true,
+    val maxBatteryTempC: Float = MinerConfig.DEFAULT_MAX_BATTERY_TEMP_C,
+    val hashrateSampleWindowMs: Long = MinerConfig.DEFAULT_HASHRATE_WINDOW_MS,
+) {
+    init {
+        require(threads >= 1) { "threads must be >= 1, got $threads" }
+        require(hashrateSampleWindowMs > 0L) { "hashrateSampleWindowMs must be > 0" }
+    }
+
+    fun toMinerConfig(): MinerConfig = MinerConfig(
+        mode = MiningMode.CONTINUOUS,
+        threads = threads,
+        fullMemory = fullMemory,
+        requireCharging = requireCharging,
+        pauseOnThermalThrottle = pauseOnThermalThrottle,
+        maxBatteryTempC = maxBatteryTempC,
+        hashrateSampleWindowMs = hashrateSampleWindowMs,
+    )
+}
+
+/**
  * Candidate or active mining payout receive address (even HD index `0, 2, 4, ...`).
  */
 data class PayoutAddress(
@@ -104,10 +142,12 @@ data class MinerLogEntry(
  */
 data class MinerTelemetry(
     val status: MinerStatus = MinerStatus.IDLE,
+    val targetMode: MinerTargetMode = MinerTargetMode.SOLO,
     val mode: MiningMode = MiningMode.CONTINUOUS,
     val liveHashrateHps: Double = 0.0,
     val peakHashrateHps: Double = 0.0,
     val totalHashes: Long = 0L,
+    val bestDifficultyRoll: ULong = 0uL,
     val blocksFound: Long = 0L,
     val blocksAccepted: Long = 0L,
     val blocksRejected: Long = 0L,
@@ -123,6 +163,19 @@ data class MinerTelemetry(
     val isCharging: Boolean = false,
     val batteryTempC: Float? = null,
     val thermalStatus: Int = 0,
+    val poolConnected: Boolean = false,
+    val poolName: String = "",
+    val poolUrl: String = "",
+    val poolNetwork: String = "",
+    val poolFeeBps: Int = 0,
+    val poolWorkerId: String = "",
+    val poolShareDifficulty: ULong = 0uL,
+    val poolAcceptedShares: ULong = 0uL,
+    val poolRejectedShares: ULong = 0uL,
+    val poolPendingGrains: ULong = 0uL,
+    val poolPaidGrains: ULong = 0uL,
+    val poolHashrateHps: Double = 0.0,
+    val poolWorkers: Int = 0,
     val lastError: String? = null,
     val logs: List<MinerLogEntry> = emptyList(),
 ) {

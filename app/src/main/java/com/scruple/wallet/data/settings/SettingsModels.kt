@@ -31,11 +31,24 @@ data class MinerPreferences(
     }
 }
 
+/** Saved third-party or self-hosted `scruple-pool-v1` mining pool endpoint. */
+@Serializable
+data class SavedPoolProfile(
+    val id: String,
+    val name: String,
+    val url: String,
+    val worker: String = "android",
+    val customPayoutAddress: String = "",
+)
+
 /** Complete snapshot of persisted application settings. */
 data class AppSettings(
     val nodeProfiles: List<NodeProfile> = emptyList(),
     val activeNodeId: String? = null,
     val activeWalletFilename: String? = null,
     val themeMode: ThemeMode = ThemeMode.DARK,
-    val minerPreferences: MinerPreferences = MinerPreferences()
+    val minerPreferences: MinerPreferences = MinerPreferences(),
+    val savedPools: List<SavedPoolProfile> = emptyList(),
+    val activePoolId: String? = null,
+    val poolMiningSelected: Boolean = false,
 )

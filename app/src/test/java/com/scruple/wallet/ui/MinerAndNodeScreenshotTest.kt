@@ -7,9 +7,11 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import com.scruple.wallet.data.settings.SavedPoolProfile
 import com.scruple.wallet.miner.MinerLogEntry
 import com.scruple.wallet.miner.MinerLogLevel
 import com.scruple.wallet.miner.MinerStatus
+import com.scruple.wallet.miner.MinerTargetMode
 import com.scruple.wallet.miner.MiningMode
 import com.scruple.wallet.ui.miner.MinerActions
 import com.scruple.wallet.ui.miner.MinerScreen
@@ -360,5 +362,48 @@ class MinerAndNodeScreenshotTest {
 
         composeRule.onNodeWithText("Unlock Wallet").assertIsDisplayed().performClick()
         assertEquals(1, openWalletClicks)
+    }
+
+    @Test
+    fun capturePoolMinerDarkScreenshot() {
+        val pool = SavedPoolProfile(
+            id = "community-pool",
+            name = "Community Pool",
+            url = "wss://pool.example.com/ws",
+            worker = "pixel-9",
+            customPayoutAddress = "",
+        )
+        val state = sampleActiveMinerState().copy(
+            targetMode = MinerTargetMode.POOL,
+            savedPools = listOf(pool),
+            activePoolId = pool.id,
+            poolConnected = true,
+            poolName = pool.name,
+            poolUrl = pool.url,
+            poolFeeBps = 100,
+            poolShareDifficulty = 16uL,
+            poolAcceptedShares = 42uL,
+            poolRejectedShares = 1uL,
+            poolPendingGrains = 85_000_000uL,
+            poolPaidGrains = 100_000_000uL,
+            poolHashrateHps = 1_420.5,
+            poolWorkers = 9,
+            bestDifficultyRoll = 2_450uL,
+            nodeConnected = false,
+        )
+
+        composeRule.setContent {
+            ScrupleTheme(darkTheme = true) {
+                MinerScreen(state = state)
+            }
+        }
+
+        composeRule.onNodeWithText("Pool Mining").assertIsDisplayed()
+        composeRule.onNodeWithText("MINING · POOL").assertIsDisplayed()
+        composeRule.onNodeWithText("Community Pool").assertIsDisplayed()
+
+        val png = ComposeScreenshotCapture.capture(composeRule, "miner_pool_dark.png")
+        assertTrue(png.exists() && png.length() > 1_000L)
+        saveToBrain(png, "miner_pool_dark.png")
     }
 }

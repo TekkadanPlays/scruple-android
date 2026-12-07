@@ -21,6 +21,7 @@ object PowTarget {
     const val RANDOMX_EPOCH_LAG = 64L
 
     private val MAX_U256: BigInteger = BigInteger.ONE.shiftLeft(256).subtract(BigInteger.ONE)
+    private val ULONG_MAX_BIG: BigInteger = BigInteger("18446744073709551615")
 
     /**
      * Decode compact `target_bits` (Bitcoin nBits style) into a non-zero 32-byte big-endian target.
@@ -157,6 +158,90 @@ object PowTarget {
     }
 
     fun workFromBits(targetBits: UInt): BigInteger = workFromBits(targetBits.toInt())
+
+    /**
+     * Convert a "1-in-N" pool share difficulty into a 32-byte big-endian unsigned target
+     * (`floor(U256::MAX / difficulty)` matching `difficulty_to_target` in `scruple/src/pow.rs`).
+     */
+    fun difficultyToTarget(difficulty: ULong): ByteArray {
+        if (difficulty <= 1uL) {
+            return ByteArray(HASH_SIZE) { 0xFF.toByte() }
+        }
+        val denom = BigInteger(difficulty.toString())
+        return bigIntTo32Be(MAX_U256.divide(denom))
+    }
+
+    /**
+     * Effective pool share target: never harder than the network block target (`max(shareTarget, netTarget)`),
+     * matching `effective_share_target` in `scruple/src/pow.rs`.
+     */
+    fun effectiveShareTarget(shareDifficulty: ULong, networkTargetBits: Int): ByteArray {
+        val netTarget = BigInteger(1, bitsToTarget(networkTargetBits))
+        val shareTarget = BigInteger(1, difficultyToTarget(maxOf(1uL, shareDifficulty)))
+        return bigIntTo32Be(shareTarget.max(netTarget))
+    }
+
+    /**
+     * Parse an explicit hex `share_target_hex` or fall back to `shareDifficulty`, always ensuring
+     * the returned target is never harder than `networkTargetBits`.
+     */
+    fun parseShareTarget(
+        shareTargetHex: String,
+        shareDifficulty: ULong,
+        networkTargetBits: Int,
+    ): ByteArray {
+        val trimmed = shareTargetHex.trim()
+        if (trimmed.isEmpty()) {
+            return effectiveShareTarget(shareDifficulty, networkTargetBits)
+        }
+        val raw = hexToBytes(trimmed)
+        require(raw.size == HASH_SIZE) {
+            "share_target_hex must decode to $HASH_SIZE bytes, got ${raw.size}"
+        }
+        val netTarget = BigInteger(1, bitsToTarget(networkTargetBits))
+        return bigIntTo32Be(BigInteger(1, raw).max(netTarget))
+    }
+
+    /**
+     * Approximate achieved difficulty ("1-in-N") for a 32-byte RandomX hash (`floor(U256::MAX / hash)`),
+     * matching `hash_difficulty_approx` in `scruple/src/pow.rs`.
+     */
+    fun hashDifficultyApprox(hash: ByteArray): ULong {
+        require(hash.size == HASH_SIZE) { "hash must be $HASH_SIZE bytes, got ${hash.size}" }
+        var hi = 0uL
+        for (i in 0 until 8) {
+            hi = (hi shl 8) or (hash[i].toInt() and 0xFF).toULong()
+        }
+        if (hi != 0uL) {
+            return ULong.MAX_VALUE / hi
+        }
+        val v = BigInteger(1, hash)
+        if (v <= BigInteger.ONE) return ULong.MAX_VALUE
+        val diff = MAX_U256.divide(v)
+        return if (diff >= ULONG_MAX_BIG) ULong.MAX_VALUE else diff.toLong().toULong()
+    }
+
+    /** Format compact difficulty/roll counts concisely (e.g., `4.10K`, `1.25M`, `3.40G`). */
+    fun formatDifficultyCount(diff: ULong): String {
+        val d = diff.toDouble()
+        return when {
+            d >= 1_000_000_000_000.0 -> String.format(java.util.Locale.US, "%.2fT", d / 1_000_000_000_000.0)
+            d >= 1_000_000_000.0 -> String.format(java.util.Locale.US, "%.2fG", d / 1_000_000_000.0)
+            d >= 1_000_000.0 -> String.format(java.util.Locale.US, "%.2fM", d / 1_000_000.0)
+            d >= 1_000.0 -> String.format(java.util.Locale.US, "%.1fK", d / 1_000.0)
+            diff > 0uL -> diff.toString()
+            else -> "—"
+        }
+    }
+
+    private fun bigIntTo32Be(value: BigInteger): ByteArray {
+        val raw = value.toByteArray()
+        val out = ByteArray(HASH_SIZE)
+        val srcOffset = if (raw.size > HASH_SIZE) raw.size - HASH_SIZE else 0
+        val copyLen = minOf(raw.size, HASH_SIZE)
+        System.arraycopy(raw, srcOffset, out, HASH_SIZE - copyLen, copyLen)
+        return out
+    }
 
     /**
      * Format compact `target_bits` as canonical lowercase `0x%08x`.

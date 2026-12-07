@@ -15,9 +15,11 @@ import android.os.PowerManager
 import com.scruple.wallet.miner.MinerConfig
 import com.scruple.wallet.miner.MinerController
 import com.scruple.wallet.miner.MinerStatus
+import com.scruple.wallet.miner.MinerTargetMode
 import com.scruple.wallet.miner.MinerTelemetry
 import com.scruple.wallet.miner.MinerWorkSource
 import com.scruple.wallet.miner.MiningMode
+import com.scruple.wallet.miner.PoolMiningConfig
 import com.scruple.wallet.miner.pow.NativeRandomXHasher
 import com.scruple.wallet.miner.pow.RandomXHasher
 import kotlinx.coroutines.CoroutineScope
@@ -117,18 +119,37 @@ class MinerForegroundService : Service() {
             }
 
             else -> {
-                val config = parseConfigFromIntent(intent)
+                val targetModeName = intent?.getStringExtra(EXTRA_TARGET_MODE)
+                val targetMode = MinerTargetMode.entries.firstOrNull { it.name == targetModeName }
+                    ?: MinerTargetMode.SOLO
                 promoteToForeground(controller.telemetry.value)
 
-                val workSource = workSourceProvider?.invoke()
-                if (workSource != null) {
-                    hasStartedMiningInService = true
-                    controller.start(workSource, config)
+                if (targetMode == MinerTargetMode.POOL) {
+                    val poolConfig = parsePoolConfigFromIntent(intent)
+                    if (poolConfig != null) {
+                        hasStartedMiningInService = true
+                        controller.startPool(
+                            poolConfig = poolConfig,
+                            agent = intent?.getStringExtra(EXTRA_POOL_AGENT) ?: "scruple-android",
+                        )
+                    } else {
+                        hasStartedMiningInService = false
+                        releaseWakeLock()
+                        stopForegroundCompat()
+                        stopSelf(startId)
+                    }
                 } else {
-                    hasStartedMiningInService = false
-                    releaseWakeLock()
-                    stopForegroundCompat()
-                    stopSelf(startId)
+                    val config = parseConfigFromIntent(intent)
+                    val workSource = workSourceProvider?.invoke()
+                    if (workSource != null) {
+                        hasStartedMiningInService = true
+                        controller.start(workSource, config)
+                    } else {
+                        hasStartedMiningInService = false
+                        releaseWakeLock()
+                        stopForegroundCompat()
+                        stopSelf(startId)
+                    }
                 }
             }
         }
@@ -362,6 +383,25 @@ class MinerForegroundService : Service() {
         )
     }
 
+    private fun parsePoolConfigFromIntent(intent: Intent?): PoolMiningConfig? {
+        if (intent == null) return null
+        val url = intent.getStringExtra(EXTRA_POOL_URL)?.takeIf { it.isNotBlank() } ?: return null
+        val address = intent.getStringExtra(EXTRA_POOL_REWARD_ADDRESS)?.takeIf { it.isNotBlank() } ?: return null
+        val base = parseConfigFromIntent(intent)
+        return PoolMiningConfig(
+            poolId = intent.getStringExtra(EXTRA_POOL_ID).orEmpty(),
+            poolName = intent.getStringExtra(EXTRA_POOL_NAME).orEmpty(),
+            poolUrl = url,
+            workerName = intent.getStringExtra(EXTRA_POOL_WORKER).orEmpty().ifBlank { "android" },
+            rewardAddress = address,
+            threads = base.threads,
+            fullMemory = base.fullMemory,
+            requireCharging = base.requireCharging,
+            pauseOnThermalThrottle = base.pauseOnThermalThrottle,
+            maxBatteryTempC = base.maxBatteryTempC,
+        )
+    }
+
     private fun stopForegroundCompat() {
         stopForeground(STOP_FOREGROUND_REMOVE)
     }
@@ -378,6 +418,13 @@ class MinerForegroundService : Service() {
         const val EXTRA_REQUIRE_CHARGING = "com.scruple.wallet.miner.EXTRA_REQUIRE_CHARGING"
         const val EXTRA_PAUSE_ON_THERMAL = "com.scruple.wallet.miner.EXTRA_PAUSE_ON_THERMAL"
         const val EXTRA_MAX_BATTERY_TEMP_C = "com.scruple.wallet.miner.EXTRA_MAX_BATTERY_TEMP_C"
+        const val EXTRA_TARGET_MODE = "com.scruple.wallet.miner.EXTRA_TARGET_MODE"
+        const val EXTRA_POOL_ID = "com.scruple.wallet.miner.EXTRA_POOL_ID"
+        const val EXTRA_POOL_NAME = "com.scruple.wallet.miner.EXTRA_POOL_NAME"
+        const val EXTRA_POOL_URL = "com.scruple.wallet.miner.EXTRA_POOL_URL"
+        const val EXTRA_POOL_WORKER = "com.scruple.wallet.miner.EXTRA_POOL_WORKER"
+        const val EXTRA_POOL_REWARD_ADDRESS = "com.scruple.wallet.miner.EXTRA_POOL_REWARD_ADDRESS"
+        const val EXTRA_POOL_AGENT = "com.scruple.wallet.miner.EXTRA_POOL_AGENT"
 
         private const val WAKELOCK_TAG = "scruple:miner_wakelock"
         private const val WAKELOCK_MAX_HOLD_MS = 12L * 60L * 60L * 1000L
@@ -414,12 +461,34 @@ class MinerForegroundService : Service() {
         fun createStartIntent(context: Context, config: MinerConfig): Intent =
             Intent(context, MinerForegroundService::class.java).apply {
                 action = ACTION_START
+                putExtra(EXTRA_TARGET_MODE, MinerTargetMode.SOLO.name)
                 putExtra(EXTRA_MODE, config.mode.name)
                 putExtra(EXTRA_THREADS, config.threads)
                 putExtra(EXTRA_FULL_MEMORY, config.fullMemory)
                 putExtra(EXTRA_REQUIRE_CHARGING, config.requireCharging)
                 putExtra(EXTRA_PAUSE_ON_THERMAL, config.pauseOnThermalThrottle)
                 putExtra(EXTRA_MAX_BATTERY_TEMP_C, config.maxBatteryTempC)
+            }
+
+        fun createPoolStartIntent(
+            context: Context,
+            poolConfig: PoolMiningConfig,
+            agent: String = "scruple-android",
+        ): Intent =
+            Intent(context, MinerForegroundService::class.java).apply {
+                action = ACTION_START
+                putExtra(EXTRA_TARGET_MODE, MinerTargetMode.POOL.name)
+                putExtra(EXTRA_THREADS, poolConfig.threads)
+                putExtra(EXTRA_FULL_MEMORY, poolConfig.fullMemory)
+                putExtra(EXTRA_REQUIRE_CHARGING, poolConfig.requireCharging)
+                putExtra(EXTRA_PAUSE_ON_THERMAL, poolConfig.pauseOnThermalThrottle)
+                putExtra(EXTRA_MAX_BATTERY_TEMP_C, poolConfig.maxBatteryTempC)
+                putExtra(EXTRA_POOL_ID, poolConfig.poolId)
+                putExtra(EXTRA_POOL_NAME, poolConfig.poolName)
+                putExtra(EXTRA_POOL_URL, poolConfig.poolUrl)
+                putExtra(EXTRA_POOL_WORKER, poolConfig.workerName)
+                putExtra(EXTRA_POOL_REWARD_ADDRESS, poolConfig.rewardAddress)
+                putExtra(EXTRA_POOL_AGENT, agent)
             }
 
         fun createPauseIntent(context: Context): Intent =

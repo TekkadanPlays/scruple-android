@@ -19,23 +19,32 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.RadioButtonChecked
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Thermostat
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,16 +56,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.scruple.wallet.data.settings.SavedPoolProfile
 import com.scruple.wallet.miner.MinerLogEntry
 import com.scruple.wallet.miner.MinerLogLevel
 import com.scruple.wallet.miner.MinerStatus
+import com.scruple.wallet.miner.MinerTargetMode
 import com.scruple.wallet.miner.MiningMode
+import com.scruple.wallet.miner.pow.PowTarget
 import com.scruple.wallet.ui.components.MonoAddressRow
 import com.scruple.wallet.ui.components.ScrupleCard
 import com.scruple.wallet.ui.components.SectionHeader
 import com.scruple.wallet.ui.components.SegmentedTabs
 import com.scruple.wallet.ui.components.StatusPill
 import com.scruple.wallet.ui.components.StatusTone
+import com.scruple.wallet.ui.components.formatGrainsToXsl
 import com.scruple.wallet.ui.theme.ScrupleColors
 import com.scruple.wallet.ui.theme.ScrupleRadius
 import com.scruple.wallet.ui.theme.ScrupleSpacing
@@ -129,27 +142,53 @@ fun MinerScreen(
             }
         }
 
+        // Mode Switcher: Solo Node | Pool Mining
+        item(key = "mode_tabs") {
+            SegmentedTabs(
+                options = listOf("Solo Node", "Pool Mining"),
+                selectedIndex = if (state.targetMode == MinerTargetMode.POOL) 1 else 0,
+                onSelect = { idx ->
+                    if (!state.isRunningOrPaused) {
+                        actions.onSelectTargetMode(
+                            if (idx == 1) MinerTargetMode.POOL else MinerTargetMode.SOLO,
+                        )
+                    }
+                },
+            )
+        }
+
         // 1. Live Hashrate Hero Card
         item(key = "hero") {
             MinerHeroCard(state = state, actions = actions)
         }
 
-        // 2. Compact Session Stats Grid
-        item(key = "stats") {
-            MinerStatsGridCard(state = state)
+        // 2. Pool Endpoints & Selection (when Pool Mining selected)
+        if (state.targetMode == MinerTargetMode.POOL) {
+            item(key = "pools") {
+                PoolSelectorCard(state = state, actions = actions)
+            }
         }
 
-        // 3. Rotating Payout Address Card
+        // 3. Compact Session Stats Grid
+        item(key = "stats") {
+            if (state.targetMode == MinerTargetMode.POOL) {
+                PoolStatsGridCard(state = state)
+            } else {
+                MinerStatsGridCard(state = state)
+            }
+        }
+
+        // 4. Payout Address Card
         item(key = "payout") {
             MinerPayoutCard(state = state, actions = actions)
         }
 
-        // 4. Configuration & Mobile Safety Guards
+        // 5. Configuration & Mobile Safety Guards
         item(key = "config") {
             MinerConfigCard(state = state, actions = actions)
         }
 
-        // 5. Collapsible Monospace Live Event Log
+        // 6. Collapsible Monospace Live Event Log
         item(key = "logs") {
             MinerLogCard(
                 logs = state.logs,
@@ -162,6 +201,10 @@ fun MinerScreen(
             Spacer(modifier = Modifier.height(ScrupleSpacing.sm))
         }
     }
+
+    if (state.poolEditor.isVisible) {
+        PoolEditorDialog(editor = state.poolEditor, actions = actions)
+    }
 }
 
 @Composable
@@ -172,9 +215,22 @@ private fun MinerHeroCard(
     val semantic = MaterialTheme.scrupleColors
     val (statusLabel, statusTone, showDot) = when (state.status) {
         MinerStatus.IDLE -> Triple("IDLE", StatusTone.MUTED, false)
-        MinerStatus.INITIALIZING_RANDOMX -> Triple("INITIALIZING RANDOMX", StatusTone.WARNING, true)
+        MinerStatus.INITIALIZING_RANDOMX -> Triple(
+            if (state.targetMode == MinerTargetMode.POOL && !state.poolConnected) {
+                "CONNECTING POOL"
+            } else {
+                "INITIALIZING RANDOMX"
+            },
+            StatusTone.WARNING,
+            true,
+        )
         MinerStatus.MINING -> Triple(
-            if (state.mode == MiningMode.SINGLE_BLOCK) "MINING 1 BLOCK" else "MINING",
+            when {
+                state.targetMode == MinerTargetMode.POOL && state.poolConnected -> "MINING · POOL"
+                state.targetMode == MinerTargetMode.POOL -> "CONNECTING POOL"
+                state.mode == MiningMode.SINGLE_BLOCK -> "MINING 1 BLOCK"
+                else -> "MINING"
+            },
             StatusTone.POSITIVE,
             true,
         )
@@ -224,7 +280,21 @@ private fun MinerHeroCard(
         val subtitle = when {
             state.isRunningOrPaused -> {
                 val activeCount = if (state.status == MinerStatus.MINING) state.activeThreads else 0
-                "Peak ${formatHeroHashrate(state.peakHashrateHps)} · $activeCount/${state.maxThreads} threads active"
+                val modePrefix = if (state.targetMode == MinerTargetMode.POOL) {
+                    val poolTitle = state.poolName.ifBlank { state.activePool?.name.orEmpty() }.ifBlank { "Pool" }
+                    "$poolTitle · "
+                } else {
+                    ""
+                }
+                "${modePrefix}Peak ${formatHeroHashrate(state.peakHashrateHps)} · $activeCount/${state.maxThreads} threads active"
+            }
+            state.targetMode == MinerTargetMode.POOL -> {
+                val pool = state.activePool
+                when {
+                    pool == null -> "Add any scruple-pool-v1 WebSocket URL below — no local node required."
+                    !state.poolHasRewardAddress -> "Unlock a wallet or add a custom payout address on '${pool.name.ifBlank { pool.url }}'."
+                    else -> "Pool: ${pool.name.ifBlank { pool.url }} · Peak ${formatHeroHashrate(state.peakHashrateHps)}"
+                }
             }
             !state.walletReady && !state.nodeConnected ->
                 "Unlock a wallet and connect a node to start solo mining."
@@ -309,6 +379,58 @@ private fun MinerHeroCard(
                     )
                     Spacer(modifier = Modifier.size(ScrupleSpacing.xs))
                     Text(if (state.isPaused) "Resume" else "Pause")
+                }
+            }
+        } else if (state.targetMode == MinerTargetMode.POOL) {
+            val pool = state.activePool
+            if (pool == null) {
+                Button(
+                    onClick = actions.onOpenAddPool,
+                    shape = RoundedCornerShape(ScrupleRadius.md),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(ScrupleSpacing.minTouchTarget),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.size(ScrupleSpacing.xs))
+                    Text("Add Pool")
+                }
+            } else if (!state.poolHasRewardAddress) {
+                Button(
+                    onClick = actions.onOpenWallet,
+                    shape = RoundedCornerShape(ScrupleRadius.md),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(ScrupleSpacing.minTouchTarget),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AccountBalanceWallet,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.size(ScrupleSpacing.xs))
+                    Text(state.walletActionLabel.ifBlank { "Unlock Wallet" })
+                }
+            } else {
+                Button(
+                    onClick = actions.onStartPoolMining,
+                    enabled = state.canStartMining,
+                    shape = RoundedCornerShape(ScrupleRadius.md),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(ScrupleSpacing.minTouchTarget),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.size(ScrupleSpacing.xs))
+                    Text("Start Pool Mining")
                 }
             }
         } else if (!state.walletReady) {
@@ -412,7 +534,11 @@ private fun MinerStatsGridCard(state: MinerUiState) {
             MetricCell(
                 label = "DIFFICULTY",
                 value = formatDifficulty(state.currentDifficultyWork),
-                subValue = state.currentTargetBitsHex.takeIf { it != "0x00000000" },
+                subValue = if (state.bestDifficultyRoll > 0uL) {
+                    "Best ${PowTarget.formatDifficultyCount(state.bestDifficultyRoll)}"
+                } else {
+                    state.currentTargetBitsHex.takeIf { it != "0x00000000" }
+                },
                 modifier = Modifier.weight(1f),
             )
             MetricCell(
@@ -423,6 +549,313 @@ private fun MinerStatsGridCard(state: MinerUiState) {
             )
         }
     }
+}
+
+@Composable
+private fun PoolSelectorCard(
+    state: MinerUiState,
+    actions: MinerActions,
+) {
+    val semantic = MaterialTheme.scrupleColors
+    val editable = !state.isRunningOrPaused
+
+    ScrupleCard {
+        SectionHeader(
+            title = "Mining Pools (scruple-pool-v1)",
+            trailingContent = {
+                TextButton(
+                    onClick = actions.onOpenAddPool,
+                    enabled = editable,
+                    contentPadding = PaddingValues(horizontal = ScrupleSpacing.sm, vertical = ScrupleSpacing.xs),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.size(ScrupleSpacing.xxs))
+                    Text("Add Pool")
+                }
+            },
+        )
+        Spacer(modifier = Modifier.height(ScrupleSpacing.xs))
+
+        if (state.savedPools.isEmpty()) {
+            Text(
+                text = "No pools saved yet. Add any WebSocket pool URL (ws:// or wss://) to pool-mine without running a full node on your phone.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(ScrupleSpacing.xs)) {
+                state.savedPools.forEach { pool ->
+                    val isSelected = pool.id == state.activePool?.id
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(ScrupleRadius.md))
+                            .background(
+                                if (isSelected) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                },
+                            )
+                            .clickable(enabled = editable) { actions.onSelectPool(pool.id) }
+                            .padding(horizontal = ScrupleSpacing.sm, vertical = ScrupleSpacing.xs),
+                        horizontalArrangement = Arrangement.spacedBy(ScrupleSpacing.sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = if (isSelected) {
+                                Icons.Outlined.RadioButtonChecked
+                            } else {
+                                Icons.Outlined.RadioButtonUnchecked
+                            },
+                            contentDescription = if (isSelected) "Selected pool" else "Select pool",
+                            tint = if (isSelected) MaterialTheme.colorScheme.primary else semantic.muted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(ScrupleSpacing.xs),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = pool.name.ifBlank { pool.url },
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                StatusPill(
+                                    text = "@${pool.worker.ifBlank { "android" }}",
+                                    tone = if (isSelected) StatusTone.PRIMARY else StatusTone.MUTED,
+                                )
+                            }
+                            Text(
+                                text = pool.url,
+                                style = MaterialTheme.typography.bodySmall.monoTabular(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (pool.customPayoutAddress.isNotBlank()) {
+                                Text(
+                                    text = "Custom payout: ${pool.customPayoutAddress.take(12)}…${pool.customPayoutAddress.takeLast(6)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = semantic.info,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { actions.onEditPool(pool) },
+                            enabled = editable,
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = "Edit pool",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = { actions.onDeletePool(pool.id) },
+                            enabled = editable,
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = "Remove pool",
+                                tint = semantic.negative,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PoolStatsGridCard(state: MinerUiState) {
+    val semantic = MaterialTheme.scrupleColors
+    ScrupleCard {
+        SectionHeader(
+            title = "Pool Telemetry",
+            trailingContent = if (state.poolConnected && state.poolFeeBps >= 0) {
+                {
+                    val feePct = String.format(Locale.US, "%.2f%% fee", state.poolFeeBps / 100.0)
+                    StatusPill(text = feePct, tone = StatusTone.INFO)
+                }
+            } else {
+                null
+            },
+        )
+        Spacer(modifier = Modifier.height(ScrupleSpacing.sm))
+
+        // Row 1: Accepted Shares / Rejected Shares / Share Diff
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(ScrupleSpacing.sm),
+        ) {
+            MetricCell(
+                label = "SHARES",
+                value = state.poolAcceptedShares.toString(),
+                valueColor = if (state.poolAcceptedShares > 0uL) semantic.positive else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            MetricCell(
+                label = "REJECTED",
+                value = state.poolRejectedShares.toString(),
+                valueColor = if (state.poolRejectedShares > 0uL) semantic.negative else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            MetricCell(
+                label = "SHARE DIFF",
+                value = PowTarget.formatDifficultyCount(state.poolShareDifficulty),
+                subValue = if (state.bestDifficultyRoll > 0uL) {
+                    "Best ${PowTarget.formatDifficultyCount(state.bestDifficultyRoll)}"
+                } else {
+                    null
+                },
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        Spacer(modifier = Modifier.height(ScrupleSpacing.sm))
+        HorizontalDivider(color = semantic.hairline)
+        Spacer(modifier = Modifier.height(ScrupleSpacing.sm))
+
+        // Row 2: Pending XSL / Paid XSL / Pool Hashrate
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(ScrupleSpacing.sm),
+        ) {
+            MetricCell(
+                label = "PENDING",
+                value = "${formatGrainsToXsl(state.poolPendingGrains.coerceAtMost(Long.MAX_VALUE.toULong()).toLong())} XSL",
+                modifier = Modifier.weight(1f),
+            )
+            MetricCell(
+                label = "PAID",
+                value = "${formatGrainsToXsl(state.poolPaidGrains.coerceAtMost(Long.MAX_VALUE.toULong()).toLong())} XSL",
+                valueColor = if (state.poolPaidGrains > 0uL) semantic.mined else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            MetricCell(
+                label = "POOL HASH",
+                value = if (state.poolHashrateHps > 0.0) formatHeroHashrate(state.poolHashrateHps) else "—",
+                subValue = if (state.poolWorkers > 0) "${state.poolWorkers} workers" else null,
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        Spacer(modifier = Modifier.height(ScrupleSpacing.sm))
+        HorizontalDivider(color = semantic.hairline)
+        Spacer(modifier = Modifier.height(ScrupleSpacing.sm))
+
+        // Row 3: Height / Blocks / Uptime
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(ScrupleSpacing.sm),
+        ) {
+            MetricCell(
+                label = "HEIGHT",
+                value = if (state.currentHeight > 0L) "#${formatNumber(state.currentHeight)}" else "—",
+                modifier = Modifier.weight(1f),
+            )
+            MetricCell(
+                label = "BLOCKS",
+                value = formatNumber(state.blocksAccepted),
+                valueColor = if (state.blocksAccepted > 0L) semantic.mined else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            MetricCell(
+                label = "UPTIME",
+                value = formatUptime(state.uptimeMillis),
+                subValue = "${formatCompactHashes(state.totalHashes)} hashes",
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PoolEditorDialog(
+    editor: PoolEditorUiState,
+    actions: MinerActions,
+) {
+    val semantic = MaterialTheme.scrupleColors
+    AlertDialog(
+        onDismissRequest = actions.onDismissPoolEditor,
+        title = {
+            Text(
+                text = if (editor.editingPoolId == null) "Add Mining Pool" else "Edit Mining Pool",
+                style = MaterialTheme.typography.titleLarge,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(ScrupleSpacing.sm)) {
+                OutlinedTextField(
+                    value = editor.name,
+                    onValueChange = actions.onPoolEditorNameChanged,
+                    label = { Text("Pool Name") },
+                    placeholder = { Text("Community Mainnet Pool") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = editor.url,
+                    onValueChange = actions.onPoolEditorUrlChanged,
+                    label = { Text("WebSocket URL (ws:// or wss://)") },
+                    placeholder = { Text("wss://pool.example.com/ws") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = editor.worker,
+                    onValueChange = actions.onPoolEditorWorkerChanged,
+                    label = { Text("Worker Name") },
+                    placeholder = { Text("android") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = editor.customPayoutAddress,
+                    onValueChange = actions.onPoolEditorCustomAddressChanged,
+                    label = { Text("Custom Payout Address (optional)") },
+                    placeholder = { Text("Uses unlocked wallet address if blank") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (!editor.error.isNullOrBlank()) {
+                    Text(
+                        text = editor.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = semantic.negative,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = actions.onSavePoolEditor) {
+                Text("Save Pool")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = actions.onDismissPoolEditor) {
+                Text("Cancel")
+            }
+        },
+    )
 }
 
 @Composable
@@ -467,13 +900,19 @@ private fun MinerPayoutCard(
     state: MinerUiState,
     actions: MinerActions,
 ) {
+    val isPool = state.targetMode == MinerTargetMode.POOL
+    val hasCustomPoolAddress = isPool && !state.activePool?.customPayoutAddress.isNullOrBlank()
     ScrupleCard {
         SectionHeader(
-            title = "Rotating Payout Address",
+            title = if (isPool) "Pool Payout Address" else "Rotating Payout Address",
             trailingContent = {
                 StatusPill(
-                    text = state.activePayoutIndex?.let { "#$it even" } ?: "Unused Even",
-                    tone = StatusTone.POSITIVE,
+                    text = when {
+                        hasCustomPoolAddress -> "Custom Override"
+                        state.activePayoutIndex != null -> "#${state.activePayoutIndex} even"
+                        else -> "Unused Even"
+                    },
+                    tone = if (hasCustomPoolAddress) StatusTone.INFO else StatusTone.POSITIVE,
                 )
             },
         )
@@ -487,7 +926,11 @@ private fun MinerPayoutCard(
             )
         } else {
             Text(
-                text = "No payout address assigned yet — unlock a wallet to resolve the next unused even receive address.",
+                text = if (isPool) {
+                    "Unlock a wallet or enter a custom payout address on your active pool profile."
+                } else {
+                    "No payout address assigned yet — unlock a wallet to resolve the next unused even receive address."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -495,7 +938,11 @@ private fun MinerPayoutCard(
 
         Spacer(modifier = Modifier.height(ScrupleSpacing.xs))
         Text(
-            text = "Non-burn guarantee: stopping or cancelling never burns this address. It auto-labels and rotates strictly after a mined block is accepted.",
+            text = if (isPool) {
+                "Shares accrue rewards to this address on your chosen pool. No wallet keys leave your phone."
+            } else {
+                "Non-burn guarantee: stopping or cancelling never burns this address. It auto-labels and rotates strictly after a mined block is accepted."
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

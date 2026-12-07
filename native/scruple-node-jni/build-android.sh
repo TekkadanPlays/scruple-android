@@ -5,7 +5,7 @@ set -euo pipefail
 # (arm64-v8a, x86_64, armeabi-v7a) and host Linux x86_64.
 #
 # By default, Cargo fetches the `scruple` crate directly from GitHub
-# (https://github.com/scruple-money/scruple.git, branch `master`), so this repo
+# (https://github.com/TekkadanPlays/scruple.git, branch `custom/visualizer-and-miner-opt`), so this repo
 # builds standalone without requiring a sibling checkout.
 #
 # For local node development, override with a local checkout:
@@ -17,7 +17,7 @@ JNI_LIBS_DIR="${PROJECT_ROOT}/app/src/main/jniLibs"
 HOST_LIBS_DIR="${PROJECT_ROOT}/native/host-libs"
 
 ANDROID_SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/home/barry/Android/Sdk}}"
-NDK_DIR="${ANDROID_NDK_HOME:-}"
+NDK_DIR="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
 if [[ -z "${NDK_DIR}" ]]; then
     if [[ -d "${ANDROID_SDK}/ndk/27.0.12077973" ]]; then
         NDK_DIR="${ANDROID_SDK}/ndk/27.0.12077973"
@@ -38,7 +38,7 @@ CARGO_EXTRA_ARGS=()
 if [[ -n "${SCRUPLE_LOCAL_PATH:-}" ]]; then
     ABS_LOCAL_PATH="$(cd "${SCRUPLE_LOCAL_PATH}" && pwd)"
     echo "Overriding scruple git dependency with local path: ${ABS_LOCAL_PATH}"
-    CARGO_EXTRA_ARGS+=(--config "patch.\"https://github.com/scruple-money/scruple.git\".scruple.path=\"${ABS_LOCAL_PATH}\"")
+    CARGO_EXTRA_ARGS+=(--config "patch.\"https://github.com/TekkadanPlays/scruple.git\".scruple.path=\"${ABS_LOCAL_PATH}\"")
 fi
 
 # Use git CLI for Cargo git fetches so public HTTPS and local git credential helpers both work.

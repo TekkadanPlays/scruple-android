@@ -87,6 +87,9 @@ class AppShellScreenshotTest {
         composeRule.onNodeWithText("0.00 H/s").assertIsDisplayed()
         composeRule.onNodeWithText("Start Mining").assertIsDisplayed()
 
+        composeRule.onNodeWithText("Visualizer").performClick()
+        composeRule.onNodeWithText("POISSON BLOCK ODDS RADAR").assertIsDisplayed()
+
         composeRule.onNodeWithText("Node").performClick()
         composeRule.onNodeWithText("DISCONNECTED").assertIsDisplayed()
     }

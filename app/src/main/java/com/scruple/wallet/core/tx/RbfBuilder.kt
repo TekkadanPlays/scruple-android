@@ -213,7 +213,7 @@ object RbfBuilder {
             val spentUtxos = sorted.map { it.second }
             val signerCount = combinedSigners.size
 
-            if (oldTx.outputs.size < ScrupleConstants.MAX_TX_IO) {
+            if (oldTx.outputs.size < ScrupleConstants.MAX_STANDARD_TX_OUTPUTS) {
                 val outsWithChg = oldTx.outputs + TxOutput.v1(ByteArray(32), combinedIn - oldOutSum)
                 val b2 = FeeEstimator.exactV1TxBytesWithOutputs(inputs, outsWithChg, signerCount)
                 if (b2 <= ScrupleConstants.MAX_TX_SIZE) {

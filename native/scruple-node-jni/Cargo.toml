@@ -10,7 +10,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 jni = "0.21.1"
-scruple = { git = "https://github.com/scruple-money/scruple.git", branch = "master" }
+scruple = { git = "https://github.com/TekkadanPlays/scruple.git", branch = "custom/visualizer-and-miner-opt" }
 
 [patch.crates-io]
 randomx-rs = { path = "vendor/randomx-rs" }

@@ -12,8 +12,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Insights
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Toll
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -45,6 +48,9 @@ import com.scruple.wallet.ui.node.NodeActions
 import com.scruple.wallet.ui.node.NodeScreen
 import com.scruple.wallet.ui.node.NodeUiState
 import com.scruple.wallet.ui.theme.ScrupleStroke
+import com.scruple.wallet.ui.visualizer.VisualizerActions
+import com.scruple.wallet.ui.visualizer.VisualizerScreen
+import com.scruple.wallet.ui.visualizer.VisualizerUiState
 import com.scruple.wallet.ui.wallet.WalletActions
 import com.scruple.wallet.ui.wallet.WalletScreen
 import com.scruple.wallet.ui.wallet.WalletUiState
@@ -57,6 +63,7 @@ enum class ScrupleDestination(
     WALLET("wallet", "Wallet", Icons.Outlined.AccountBalanceWallet),
     COINS("coins", "Coins", Icons.Outlined.Toll),
     MINER("miner", "Mine", Icons.Outlined.Memory),
+    VISUALIZER("visualizer", "Visualizer", Icons.Outlined.Insights),
     NODE("node", "Node", Icons.Outlined.Dns),
 }
 
@@ -73,6 +80,7 @@ fun ScrupleApp(
     val walletState by viewModel.walletUiState.collectAsStateWithLifecycle()
     val coinsState by viewModel.coinsUiState.collectAsStateWithLifecycle()
     val minerState by viewModel.minerUiState.collectAsStateWithLifecycle()
+    val visualizerState by viewModel.visualizerUiState.collectAsStateWithLifecycle()
     val nodeState by viewModel.nodeUiState.collectAsStateWithLifecycle()
     val showQrScanner by viewModel.showQrScanner.collectAsStateWithLifecycle()
 
@@ -108,6 +116,8 @@ fun ScrupleApp(
         coinsActions = viewModel.coinsActions,
         minerState = minerState,
         minerActions = viewModel.minerActions,
+        visualizerState = visualizerState,
+        visualizerActions = viewModel.visualizerActions,
         nodeState = nodeState,
         nodeActions = viewModel.nodeActions,
         showQrScanner = showQrScanner,
@@ -132,6 +142,8 @@ fun ScrupleAppContent(
     coinsActions: CoinsActions = CoinsActions.NoOp,
     minerState: MinerUiState = MinerUiState(),
     minerActions: MinerActions = MinerActions(),
+    visualizerState: VisualizerUiState = VisualizerUiState(),
+    visualizerActions: VisualizerActions = VisualizerActions(),
     nodeState: NodeUiState = NodeUiState(),
     nodeActions: NodeActions = NodeActions(),
     showQrScanner: Boolean = false,
@@ -165,7 +177,15 @@ fun ScrupleAppContent(
                                     contentDescription = destination.label,
                                 )
                             },
-                            label = { Text(destination.label) },
+                            label = {
+                                Text(
+                                    text = destination.label,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = MaterialTheme.colorScheme.primary,
                                 selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -197,6 +217,11 @@ fun ScrupleAppContent(
             ScrupleDestination.MINER -> MinerScreen(
                 state = minerState,
                 actions = minerActions,
+                modifier = contentModifier,
+            )
+            ScrupleDestination.VISUALIZER -> VisualizerScreen(
+                state = visualizerState,
+                actions = visualizerActions,
                 modifier = contentModifier,
             )
             ScrupleDestination.NODE -> NodeScreen(

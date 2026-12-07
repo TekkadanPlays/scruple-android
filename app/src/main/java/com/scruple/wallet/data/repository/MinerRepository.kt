@@ -3,8 +3,11 @@ package com.scruple.wallet.data.repository
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
+import com.scruple.wallet.BuildConfig
 import com.scruple.wallet.core.codec.HexCodec
+import com.scruple.wallet.core.crypto.AddressCodec
 import com.scruple.wallet.data.settings.MinerPreferences
+import com.scruple.wallet.data.settings.SavedPoolProfile
 import com.scruple.wallet.data.settings.SettingsRepository
 import com.scruple.wallet.miner.BlockSubmissionResult
 import com.scruple.wallet.miner.BlockTemplate
@@ -15,6 +18,8 @@ import com.scruple.wallet.miner.MinerTelemetry
 import com.scruple.wallet.miner.MinerWorkSource
 import com.scruple.wallet.miner.MiningMode
 import com.scruple.wallet.miner.PayoutAddress
+import com.scruple.wallet.miner.PoolMiningConfig
+import com.scruple.wallet.miner.pool.PoolProtocol
 import com.scruple.wallet.miner.service.MinerForegroundService
 import com.scruple.wallet.network.dto.MineResultDto
 import com.scruple.wallet.network.node.NodeManager
@@ -165,6 +170,54 @@ class MinerRepository(
             minerController.start(workSource = this, config = resolvedConfig)
         }
         Result.success(resolvedConfig)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Result.failure(t)
+    }
+
+    /**
+     * Start open `scruple-pool-v1` pool mining against [poolProfile]. Does NOT require an active RPC node.
+     * Uses `poolProfile.customPayoutAddress` if provided (validated for the active wallet/node network),
+     * or falls back to the active unlocked wallet's receive address without burning unused addresses.
+     */
+    suspend fun startPoolMining(
+        poolProfile: SavedPoolProfile,
+    ): Result<PoolMiningConfig> = try {
+        val validUrl = PoolProtocol.validatePoolUrl(poolProfile.url).getOrThrow()
+        val settings = settingsRepository.getSettings()
+        val prefs = settings.minerPreferences
+        val customAddr = poolProfile.customPayoutAddress.trim()
+        val rewardAddress = if (customAddr.isNotEmpty()) {
+            val activeNetwork = walletRepository.state.value.activeNetwork
+            AddressCodec.parseAddressForNetwork(customAddr, activeNetwork)
+            customAddr
+        } else {
+            ensureWalletReadyForMining()
+            walletRepository.peekUnusedMiningPayoutAddress().getOrThrow().displayAddress
+        }
+
+        val poolConfig = PoolMiningConfig(
+            poolId = poolProfile.id,
+            poolName = poolProfile.name.trim().ifEmpty { validUrl },
+            poolUrl = validUrl,
+            workerName = poolProfile.worker.trim().ifEmpty { "android" },
+            rewardAddress = rewardAddress,
+            threads = prefs.threads.coerceIn(1, MinerConfig.maxThreads()),
+            fullMemory = prefs.fullMemory,
+            requireCharging = prefs.chargingOnly,
+            pauseOnThermalThrottle = prefs.pauseOnThermal,
+            maxBatteryTempC = prefs.thermalLimitCelsius,
+        )
+        val agent = "scruple-android/${BuildConfig.VERSION_NAME}"
+        if (useForegroundService && appContext != null && prefs.backgroundNotification) {
+            MinerForegroundService.registerControllerProvider { minerController }
+            val intent = MinerForegroundService.createPoolStartIntent(appContext, poolConfig, agent)
+            ContextCompat.startForegroundService(appContext, intent)
+        } else {
+            minerController.startPool(poolConfig = poolConfig, agent = agent)
+        }
+        Result.success(poolConfig)
     } catch (e: CancellationException) {
         throw e
     } catch (t: Throwable) {

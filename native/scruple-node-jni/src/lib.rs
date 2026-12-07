@@ -135,6 +135,9 @@ fn start_node_impl(
             external_addr: None,
             dns_seeds,
             peers_file: Some(data_dir.join(PEERS_FILENAME)),
+            max_inbound: None,
+            no_announce: true,
+            seed_mode: false,
         },
     );
 

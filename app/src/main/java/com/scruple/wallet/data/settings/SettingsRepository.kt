@@ -155,6 +155,38 @@ class SettingsRepository(
         updateMinerPreferences { it.copy(backgroundNotification = enabled) }
 
     // -----------------------------------------------------------------------
+    // Pool Profiles & Mining Mode
+    // -----------------------------------------------------------------------
+
+    suspend fun savePoolProfiles(pools: List<SavedPoolProfile>, activePoolId: String?) {
+        val encoded = json.encodeToString(ListSerializer(SavedPoolProfile.serializer()), pools)
+        dataStore.edit { prefs ->
+            prefs[KEY_SAVED_POOLS_JSON] = encoded
+            if (activePoolId.isNullOrBlank()) {
+                prefs.remove(KEY_ACTIVE_POOL_ID)
+            } else {
+                prefs[KEY_ACTIVE_POOL_ID] = activePoolId
+            }
+        }
+    }
+
+    suspend fun setActivePoolId(poolId: String?) {
+        dataStore.edit { prefs ->
+            if (poolId.isNullOrBlank()) {
+                prefs.remove(KEY_ACTIVE_POOL_ID)
+            } else {
+                prefs[KEY_ACTIVE_POOL_ID] = poolId
+            }
+        }
+    }
+
+    suspend fun setPoolMiningSelected(selected: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_POOL_MINING_SELECTED] = selected
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // Internal Mapping
     // -----------------------------------------------------------------------
 
@@ -183,12 +215,24 @@ class SettingsRepository(
             backgroundNotification = prefs[KEY_MINER_BACKGROUND_NOTIFICATION] ?: true
         )
 
+        val savedPoolsJson = prefs[KEY_SAVED_POOLS_JSON]
+        val savedPools = if (savedPoolsJson.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching {
+                json.decodeFromString(ListSerializer(SavedPoolProfile.serializer()), savedPoolsJson)
+            }.getOrDefault(emptyList())
+        }
+
         return AppSettings(
             nodeProfiles = profiles,
             activeNodeId = prefs[KEY_ACTIVE_NODE_ID],
             activeWalletFilename = prefs[KEY_ACTIVE_WALLET_FILENAME],
             themeMode = themeMode,
-            minerPreferences = minerPrefs
+            minerPreferences = minerPrefs,
+            savedPools = savedPools,
+            activePoolId = prefs[KEY_ACTIVE_POOL_ID],
+            poolMiningSelected = prefs[KEY_POOL_MINING_SELECTED] ?: false,
         )
     }
 
@@ -206,6 +250,9 @@ class SettingsRepository(
         private val KEY_MINER_PAUSE_ON_THERMAL = booleanPreferencesKey("miner_pause_on_thermal")
         private val KEY_MINER_THERMAL_LIMIT_C = floatPreferencesKey("miner_thermal_limit_c")
         private val KEY_MINER_BACKGROUND_NOTIFICATION = booleanPreferencesKey("miner_background_notification")
+        private val KEY_SAVED_POOLS_JSON = stringPreferencesKey("saved_pools_json")
+        private val KEY_ACTIVE_POOL_ID = stringPreferencesKey("active_pool_id")
+        private val KEY_POOL_MINING_SELECTED = booleanPreferencesKey("pool_mining_selected")
 
         private val DEFAULT_JSON: Json = Json {
             ignoreUnknownKeys = true

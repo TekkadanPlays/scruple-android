@@ -18,10 +18,15 @@ A minimal, non-custodial Kotlin Jetpack Compose (Material 3) Android port of `sc
   - **Coin Control & Activity:** searchable transaction history (`Mined`, `Received`, `Sent`, `Self`) with `TxDetail` inspection, **Ownership-Proven FSS-RBF** (`bump_tx`) fee bumping for unconfirmed outgoing spends, UTXO multi-select, Freeze/Unfreeze, inline labels, and sticky `Send Selected` flow.
   - **Native M-of-N `xsl2:` Multisig:** create vaults with up to 15 sorted SQIsign cosigners, refresh vault UTXOs, fund vaults, and run offline `PartialTx` JSON propose / sign / merge / finalize workflows.
 
-- **Mobile RandomX Solo Miner**
+- **Mobile RandomX Solo & Open Pool Miner (`scruple-pool-v1`)**
   - Native `tevador/RandomX` C++ compiled via Android NDK CMake (`arm64-v8a` AArch64 JIT + `-march=armv8-a+crypto` hardware AES, `x86_64` JIT + AES-NI/SSSE3/AVX2, `armeabi-v7a` interpreted) with automatic Android W^X (`FLAG_JIT | FLAG_SECURE` → safe interpreted fallback).
-  - Continuous and `Mine 1 Block` modes, thread count slider, 1-second hashrate telemetry, 200 ms tip-change watcher + 45 s template refresh, and **non-burning rotating unused even receive addresses** (only committed and labeled `"Mined block #<height>"` when a block is actually accepted).
+  - **Open Pool Mining (`scruple-pool-v1`):** switch seamlessly between `Solo Node` and `Pool Mining` tabs to join any community or self-hosted WebSocket pool (`ws://` / `wss://`, zero pool lock-in, optional custom payout address override) **without running a full node on your phone**. Includes live share/diff/pending/paid telemetry, `Best Roll` tracking, and automatic reconnect.
+  - Continuous and `Mine 1 Block` solo modes, thread count slider, 1-second hashrate telemetry, 200 ms tip-change watcher + 45 s template refresh, and **non-burning rotating unused even receive addresses** (only committed and labeled `"Mined block #<height>"` when a block is actually accepted).
   - **Light Mode (~256 MB RAM)** default with RAM-gated **Full-Memory Mode (~2 GB)** (`>= 6 GB` total device RAM), running inside a `dataSync` Android **Foreground Service** with live Pause/Resume/Stop notification actions, `Require Charging`, and `PowerManager` thermal throttle guards.
+
+- **Chain & Mining Visualizer Tab (`v0.0.4.1` Parity)**
+  - Mirrors `scruple-gui`: 2×2 KPI strip (`Your Hashrate`, `Network Hashrate`, `Est. Time / Block`, `Avg Cadence`), Block Pulse bar with coinbase maturity countdowns, Poisson Mining Odds Radar (`1 hr`, `24 hrs`, `7 days`) + `Best Roll`, 60-block Network Hashrate sparkline, LWMA Cadence bar chart, and Recent Miner Dominance.
+  - Full `v0.0.4.1` protocol/policy parity (`MAX_STANDARD_TX_OUTPUTS = 64`, `vm-2294.lnvps.cloud:18333` mainnet seed, updated embedded node `NodeContextConfig` from `TekkadanPlays/scruple`).
 
 - **Multi-Profile JSON-RPC Node Manager**
   - Full client for all **17 Scruple JSON-RPC endpoints** over HTTP/1.1 `POST /` with fixed `Content-Length` (never chunked), `__cookie__` authentication, and transparent 1,000-address batching for `utxos` and `seen_addresses`.
@@ -45,7 +50,7 @@ scruple-android/
 │       │   └── java/com/scruple/wallet/
 │       │       ├── ScrupleApplication.kt  # Process-wide AppContainer init, notification channel, node polling
 │       │       ├── MainActivity.kt        # Edge-to-edge theming, FLAG_SECURE, Android 13+ notification permission
-│       │       ├── ScrupleApp.kt          # 4-tab Material 3 NavigationBar shell (Wallet, Coins, Mine, Node)
+│       │       ├── ScrupleApp.kt          # 5-tab Material 3 NavigationBar shell (Wallet, Coins, Mine, Visualizer, Node)
 │       │       ├── core/
 │       │       │   ├── params/            # Network, NetworkParams, ScrupleConstants, genesis & epoch math
 │       │       │   ├── codec/             # HexCodec, strict LEB128, ProtocolCodec, U256 & integer LWMA-1
@@ -58,9 +63,10 @@ scruple-android/
 │       │       │   ├── rpc/               # OkHttp HTTP/1.1 fixed-Content-Length ScrupleRpcClient + 1,000-addr batching
 │       │       │   └── node/              # Multi-profile NodeManager, polling StateFlow, FeeRateTiers
 │       │       ├── miner/
+│       │       │   ├── pool/              # Open scruple-pool-v1 WebSocket wire protocol (ULong-safe) & URL validator
 │       │       │   ├── pow/               # RandomXNative (JNI), RandomXHasher, MemoryGuard, PowTarget
 │       │       │   ├── service/           # MinerForegroundService, MinerNotification, WakeLock, thermal/battery guards
-│       │       │   └── MinerController.kt # Multi-threaded solo miner, 1s hashrate sampler, 200ms tip watcher
+│       │       │   └── MinerController.kt # Multi-threaded solo + pool miner, 1s hashrate sampler, best roll, 200ms tip watcher
 │       │       ├── data/
 │       │       │   ├── store/             # FileWalletStore (atomic 0600 wallets/*.json, secret zeroization)
 │       │       │   ├── settings/          # DataStore Preferences SettingsRepository (profiles, theme, miner prefs)
@@ -70,7 +76,8 @@ scruple-android/
 │       │           ├── components/        # ScrupleCard, StatusPill, AmountText, SegmentedTabs, MonoAddressRow, QrCodeCard, etc.
 │       │           ├── wallet/            # WalletScreen, SendSheet, ReceiveSheet, WalletOnboardingSheet (BYOE/BIP-39)
 │       │           ├── coins/             # CoinsScreen (Activity + TxDetail/RBF, UTXOs Coin Control, Addresses, Multisig)
-│       │           ├── miner/             # MinerScreen (live H/s hero, payout card, controls, RAM gate, event log)
+│       │           ├── miner/             # MinerScreen (Solo/Pool tabs, saved pools, telemetry, RAM gate, event log)
+│       │           ├── visualizer/        # VisualizerScreen (KPIs, Block Pulse, Poisson Odds, 60-block charts, dominance)
 │       │           ├── node/              # NodeScreen (profiles, chain overview, blocks, mempool, peers, settings)
 │       │           └── MainViewModel.kt   # Unified UI state mapper & action dispatcher
 │       └── test/java/com/scruple/wallet/  # Protocol vectors, native JNI parity, MockWebServer RPC, miner, repo & screenshot tests

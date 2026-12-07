@@ -22,12 +22,16 @@ import com.scruple.wallet.data.repository.MinerRepository.Companion.toMinerConfi
 import com.scruple.wallet.data.repository.WalletRepoState
 import com.scruple.wallet.data.settings.AppSettings
 import com.scruple.wallet.data.settings.MinerPreferences
+import com.scruple.wallet.data.settings.SavedPoolProfile
 import com.scruple.wallet.data.settings.ThemeMode
 import com.scruple.wallet.miner.MinerConfig
+import com.scruple.wallet.miner.MinerTargetMode
 import com.scruple.wallet.miner.MinerTelemetry
 import com.scruple.wallet.miner.MiningMode
 import com.scruple.wallet.miner.PayoutAddress
+import com.scruple.wallet.miner.pool.PoolProtocol
 import com.scruple.wallet.miner.pow.MemoryGuard
+import com.scruple.wallet.miner.pow.PowTarget
 import com.scruple.wallet.network.dto.AddressHistoryEntryDto
 import com.scruple.wallet.network.node.ConnectionStatus
 import com.scruple.wallet.network.node.EmbeddedNodeState
@@ -54,6 +58,7 @@ import com.scruple.wallet.ui.coins.UtxoItemUi
 import com.scruple.wallet.ui.components.ScrupleQrParser
 import com.scruple.wallet.ui.miner.MinerActions
 import com.scruple.wallet.ui.miner.MinerUiState
+import com.scruple.wallet.ui.miner.PoolEditorUiState
 import com.scruple.wallet.ui.node.NodeActions
 import com.scruple.wallet.ui.node.NodeBanItemUi
 import com.scruple.wallet.ui.node.NodeBlockItemUi
@@ -67,6 +72,11 @@ import com.scruple.wallet.ui.node.NodeProfileItemUi
 import com.scruple.wallet.ui.node.NodeSubTab
 import com.scruple.wallet.ui.node.NodeUiState
 import com.scruple.wallet.ui.node.ThemeOption
+import com.scruple.wallet.ui.visualizer.BlockAnalyticsPointUi
+import com.scruple.wallet.ui.visualizer.MaturityCountdownUi
+import com.scruple.wallet.ui.visualizer.MinerDominanceUi
+import com.scruple.wallet.ui.visualizer.VisualizerActions
+import com.scruple.wallet.ui.visualizer.VisualizerUiState
 import com.scruple.wallet.ui.wallet.ActiveMinerBannerUi
 import com.scruple.wallet.ui.wallet.BalanceBreakdownUi
 import com.scruple.wallet.ui.wallet.ByoeSourceUi
@@ -151,6 +161,8 @@ class MainViewModel(
     private val _walletLocal = MutableStateFlow(WalletLocalState())
     private val _coinsLocal = MutableStateFlow(CoinsLocalState())
     private val _nodeLocal = MutableStateFlow(NodeLocalState())
+    private val _poolEditor = MutableStateFlow(PoolEditorUiState())
+    private val _visualizerLocal = MutableStateFlow(VisualizerChainCache())
     private val _fallbackPayout = MutableStateFlow<PayoutAddress?>(null)
 
     private val vaultConfigs = LinkedHashMap<String, MultisigConfig>()
@@ -221,16 +233,36 @@ class MainViewModel(
 
     val minerUiState: StateFlow<MinerUiState> = combine(
         container.minerRepository.telemetry,
-        settingsState.map { it.minerPreferences }.distinctUntilChanged(),
+        settingsState,
         container.walletRepository.state,
         container.nodeManager.state,
-        _fallbackPayout,
-    ) { telemetry, minerPrefs, walletState, nodeState, fallbackPayout ->
-        buildMinerUiState(telemetry, minerPrefs, walletState, nodeState, fallbackPayout)
+        combine(_fallbackPayout, _poolEditor) { payout, editor -> payout to editor },
+    ) { telemetry, appSettings, walletState, nodeState, (fallbackPayout, poolEditor) ->
+        buildMinerUiState(
+            telemetry = telemetry,
+            appSettings = appSettings,
+            walletState = walletState,
+            nodeState = nodeState,
+            fallbackPayout = fallbackPayout,
+            poolEditor = poolEditor,
+        )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
         initialValue = MinerUiState(),
+    )
+
+    val visualizerUiState: StateFlow<VisualizerUiState> = combine(
+        container.nodeManager.state,
+        container.walletRepository.state,
+        container.minerRepository.telemetry,
+        _visualizerLocal,
+    ) { nodeState, walletState, telemetry, visCache ->
+        buildVisualizerUiState(nodeState, walletState, telemetry, visCache)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = VisualizerUiState(),
     )
 
     val nodeUiState: StateFlow<NodeUiState> = combine(
@@ -300,6 +332,20 @@ class MainViewModel(
                 } else {
                     _fallbackPayout.value = null
                     lastSyncedWalletName = null
+                }
+            }
+        }
+
+        // Refresh Visualizer header & block dominance analytics when connected and chain height advances.
+        viewModelScope.launch {
+            combine(
+                _selectedDestination,
+                container.nodeManager.state.map { it.isConnected to it.height }.distinctUntilChanged(),
+            ) { dest, (isConnected, height) ->
+                Triple(dest, isConnected, height)
+            }.collect { (_, isConnected, height) ->
+                if (isConnected && height > 0L && height != _visualizerLocal.value.fetchedHeight) {
+                    launch(ioDispatcher) { refreshVisualizerAnalytics() }
                 }
             }
         }
@@ -1573,11 +1619,17 @@ class MainViewModel(
     // -----------------------------------------------------------------------
 
     val minerActions: MinerActions = MinerActions(
+        onSelectTargetMode = { mode ->
+            viewModelScope.launch(ioDispatcher) {
+                container.settingsRepository.setPoolMiningSelected(mode == MinerTargetMode.POOL)
+            }
+        },
         onStartContinuous = { startSoloMining(MiningMode.CONTINUOUS) },
         onStartSingleBlock = { startSoloMining(MiningMode.SINGLE_BLOCK) },
+        onStartPoolMining = { startPoolMining() },
         onStop = {
             container.minerRepository.stopMining()
-            postToast("Solo mining stopped")
+            postToast("Mining stopped")
         },
         onPause = {
             container.minerRepository.pauseMining()
@@ -1628,6 +1680,47 @@ class MainViewModel(
                         )
                     }
                 }
+            }
+        },
+        onSelectPool = { poolId ->
+            viewModelScope.launch(ioDispatcher) {
+                container.settingsRepository.setActivePoolId(poolId)
+            }
+        },
+        onOpenAddPool = {
+            _poolEditor.value = PoolEditorUiState(isVisible = true, worker = "android")
+        },
+        onEditPool = { pool ->
+            _poolEditor.value = PoolEditorUiState(
+                isVisible = true,
+                editingPoolId = pool.id,
+                name = pool.name,
+                url = pool.url,
+                worker = pool.worker,
+                customPayoutAddress = pool.customPayoutAddress,
+            )
+        },
+        onDeletePool = { poolId ->
+            viewModelScope.launch(ioDispatcher) {
+                val cur = settingsState.value
+                val nextPools = cur.savedPools.filterNot { it.id == poolId }
+                val nextActive = if (cur.activePoolId == poolId) nextPools.firstOrNull()?.id else cur.activePoolId
+                container.settingsRepository.savePoolProfiles(nextPools, nextActive)
+                postToast("Pool removed")
+            }
+        },
+        onPoolEditorNameChanged = { v -> _poolEditor.update { it.copy(name = v, error = null) } },
+        onPoolEditorUrlChanged = { v -> _poolEditor.update { it.copy(url = v, error = null) } },
+        onPoolEditorWorkerChanged = { v -> _poolEditor.update { it.copy(worker = v, error = null) } },
+        onPoolEditorCustomAddressChanged = { v -> _poolEditor.update { it.copy(customPayoutAddress = v, error = null) } },
+        onSavePoolEditor = { savePoolEditor() },
+        onDismissPoolEditor = { _poolEditor.value = PoolEditorUiState() },
+    )
+
+    val visualizerActions: VisualizerActions = VisualizerActions(
+        onRefresh = {
+            viewModelScope.launch(ioDispatcher) {
+                refreshVisualizerAnalytics(force = true)
             }
         },
     )
@@ -1894,6 +1987,155 @@ class MainViewModel(
                 },
             )
         }
+    }
+
+    private fun startPoolMining() {
+        val currentSettings = settingsState.value
+        val activePool = currentSettings.savedPools.firstOrNull { it.id == currentSettings.activePoolId }
+            ?: currentSettings.savedPools.firstOrNull()
+        if (activePool == null) {
+            postToast("Add a scruple-pool-v1 endpoint first")
+            return
+        }
+        _requestNotificationPermissionEvents.tryEmit(Unit)
+        viewModelScope.launch(ioDispatcher) {
+            container.minerRepository.startPoolMining(activePool).fold(
+                onSuccess = { cfg ->
+                    val name = cfg.poolName.ifBlank { cfg.poolUrl }
+                    postToast("Pool mining '$name' started (${cfg.threads} thread${if (cfg.threads == 1) "" else "s"})")
+                },
+                onFailure = { err ->
+                    postToast(err.message ?: "Failed to start pool mining")
+                },
+            )
+        }
+    }
+
+    private fun savePoolEditor() {
+        val draft = _poolEditor.value
+        val validatedUrl = PoolProtocol.validatePoolUrl(draft.url).getOrElse { err ->
+            _poolEditor.update { it.copy(error = err.message ?: "Invalid WebSocket pool URL") }
+            return
+        }
+        val customAddr = draft.customPayoutAddress.trim()
+        if (customAddr.isNotEmpty()) {
+            val net = container.walletRepository.state.value.activeNetwork
+            val parsed = runCatching { AddressCodec.parseAddressForNetwork(customAddr, net) }
+            if (parsed.isFailure) {
+                _poolEditor.update {
+                    it.copy(
+                        error = parsed.exceptionOrNull()?.message
+                            ?: "Invalid ${net.name.lowercase(Locale.US)} payout address",
+                    )
+                }
+                return
+            }
+        }
+        val poolId = draft.editingPoolId ?: UUID.randomUUID().toString()
+        val entry = SavedPoolProfile(
+            id = poolId,
+            name = draft.name.trim().ifEmpty { validatedUrl },
+            url = validatedUrl,
+            worker = draft.worker.trim().ifEmpty { "android" },
+            customPayoutAddress = customAddr,
+        )
+        viewModelScope.launch(ioDispatcher) {
+            val existing = settingsState.value.savedPools.toMutableList()
+            val idx = existing.indexOfFirst { it.id == poolId }
+            if (idx >= 0) existing[idx] = entry else existing.add(entry)
+            container.settingsRepository.savePoolProfiles(existing, poolId)
+            container.settingsRepository.setPoolMiningSelected(true)
+            _poolEditor.value = PoolEditorUiState()
+            postToast("Saved pool '${entry.name}'")
+        }
+    }
+
+    private suspend fun refreshVisualizerAnalytics(force: Boolean = false) {
+        val rpc = container.nodeManager.activeClient.value ?: return
+        val info = container.nodeManager.state.value.chainInfo ?: rpc.getInfo().getOrNull() ?: return
+        val tipHeight = info.height
+        if (tipHeight <= 0L) return
+        if (!force && tipHeight == _visualizerLocal.value.fetchedHeight && _visualizerLocal.value.series.isNotEmpty()) {
+            return
+        }
+
+        _visualizerLocal.update { it.copy(isRefreshing = true) }
+        val resolvedNet = info.network
+            .takeIf { it.isNotBlank() }
+            ?.let { runCatching { Network.fromRpcName(it) }.getOrNull() }
+            ?: container.walletRepository.state.value.activeNetwork
+        val targetTime = NetworkParams.forNetwork(resolvedNet).targetBlockTimeSecs.coerceAtLeast(1L)
+
+        val fromHeight = (tipHeight - 60L).coerceAtLeast(0L)
+        val headers = runCatching { rpc.getHeaders(fromHeight = fromHeight, count = 62).getOrNull() }
+            .getOrNull()
+            ?.headers
+            .orEmpty()
+            .sortedBy { it.height }
+
+        val points = if (headers.isEmpty()) {
+            emptyList()
+        } else {
+            headers.mapIndexed { idx, hdr ->
+                val solveSecs = if (idx > 0) {
+                    (hdr.timestamp - headers[idx - 1].timestamp).coerceAtLeast(1L)
+                } else {
+                    targetTime
+                }
+                val bits = hdr.targetBits.removePrefix("0x").removePrefix("0X").toUIntOrNull(16)?.toInt()
+                val work = if (bits != null && bits != 0) {
+                    runCatching { PowTarget.workFromBits(bits).toDouble() }.getOrDefault(0.0)
+                } else {
+                    hdr.work.toDoubleOrNull() ?: 0.0
+                }
+                val impliedHps = if (work > 0.0) work / targetTime.toDouble() else 0.0
+                BlockAnalyticsPointUi(
+                    height = hdr.height,
+                    timestampSecs = hdr.timestamp,
+                    solveTimeSecs = solveSecs,
+                    difficultyWork = work,
+                    impliedHashrateHps = impliedHps,
+                    txCount = hdr.txCount,
+                )
+            }
+        }
+
+        // Sample up to 12 most recent blocks for miner coinbase dominance without overloading RPC.
+        val sampleCount = minOf(12L, tipHeight)
+        val counts = LinkedHashMap<String, Int>()
+        var sampledTotal = 0
+        for (offset in 0L until sampleCount) {
+            val h = tipHeight - offset
+            val blk = runCatching { rpc.getBlockByHeight(h, verbose = true).getOrNull() }.getOrNull() ?: continue
+            val minerAddr = blk.txs?.firstOrNull { it.isCoinbase }?.outputs?.firstOrNull()?.address
+                ?.takeIf { it.isNotBlank() }
+                ?: continue
+            counts[minerAddr] = (counts[minerAddr] ?: 0) + 1
+            sampledTotal += 1
+        }
+        val dominance = if (sampledTotal > 0) {
+            counts.entries
+                .sortedByDescending { it.value }
+                .take(5)
+                .map { (addr, cnt) ->
+                    MinerDominanceUi(
+                        address = addr,
+                        blockCount = cnt,
+                        sharePct = (cnt.toDouble() * 100.0) / sampledTotal.toDouble(),
+                    )
+                }
+        } else {
+            emptyList()
+        }
+
+        val tipTs = headers.lastOrNull()?.timestamp ?: 0L
+        _visualizerLocal.value = VisualizerChainCache(
+            fetchedHeight = tipHeight,
+            tipTimestampSecs = tipTs,
+            series = points,
+            recentMiners = dominance,
+            isRefreshing = false,
+        )
     }
 
     private fun openSendSheet(prefillRecipient: String?, enableCoinControl: Boolean) {
@@ -2172,12 +2414,18 @@ class MainViewModel(
             ConnectionStatus.UNAUTHORIZED, ConnectionStatus.ERROR -> NodeStatusUi.ERROR
         }
 
+        val minerStatusLabel = if (miner.targetMode == MinerTargetMode.POOL) {
+            val poolLabel = miner.poolName.ifBlank { "pool" }
+            "$poolLabel · ${miner.poolAcceptedShares} shares"
+        } else {
+            miner.status.name.lowercase(Locale.US).replace('_', ' ')
+        }
         val minerBanner = ActiveMinerBannerUi(
             isActive = miner.status.isRunningOrPaused,
             isInitializing = miner.status == com.scruple.wallet.miner.MinerStatus.INITIALIZING_RANDOMX,
             hashrateHps = miner.liveHashrateHps.toLong(),
             blocksFoundSession = miner.blocksAccepted,
-            statusText = miner.status.name.lowercase(Locale.US).replace('_', ' '),
+            statusText = minerStatusLabel,
         )
 
         val recentActivity = mapHistoryRows(repo).take(6)
@@ -2367,12 +2615,13 @@ class MainViewModel(
 
     private fun buildMinerUiState(
         telemetry: MinerTelemetry,
-        prefs: MinerPreferences,
+        appSettings: AppSettings,
         walletState: WalletRepoState,
         nodeState: NodeConnectionState,
         fallbackPayout: PayoutAddress?,
+        poolEditor: PoolEditorUiState,
     ): MinerUiState {
-        val config = prefs.toMinerConfig(telemetry.mode)
+        val config = appSettings.minerPreferences.toMinerConfig(telemetry.mode)
         val walletActionLabel = if (walletState.wallets.isEmpty()) {
             "Create Wallet"
         } else {
@@ -2388,6 +2637,126 @@ class MainViewModel(
             networkLabel = walletState.activeNetwork.name,
             fallbackPayoutIndex = fallbackPayout?.hdIndex,
             fallbackPayoutAddress = fallbackPayout?.displayAddress,
+            selectedTargetMode = if (appSettings.poolMiningSelected) MinerTargetMode.POOL else MinerTargetMode.SOLO,
+            savedPools = appSettings.savedPools,
+            activePoolId = appSettings.activePoolId,
+            poolEditor = poolEditor,
+        )
+    }
+
+    private fun buildVisualizerUiState(
+        nodeState: NodeConnectionState,
+        walletState: WalletRepoState,
+        telemetry: MinerTelemetry,
+        visCache: VisualizerChainCache,
+    ): VisualizerUiState {
+        val reportedNet = nodeState.chainInfo?.network
+            ?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { Network.fromRpcName(it) }.getOrNull() }
+            ?: walletState.activeNetwork
+        val params = NetworkParams.forNetwork(reportedNet)
+        val info = nodeState.chainInfo
+        val chainHeight = info?.height?.takeIf { it > 0L }
+            ?: telemetry.currentHeight.takeIf { it > 0L }
+            ?: walletState.chainHeight
+        val targetBlockTime = params.targetBlockTimeSecs.coerceAtLeast(1L)
+
+        val expectedHashes = run {
+            val rpcBits = info?.nextTargetBits?.removePrefix("0x")?.removePrefix("0X")?.toUIntOrNull(16)?.toInt()
+            val bits = rpcBits ?: telemetry.currentTargetBits
+            if (bits != 0) {
+                runCatching { PowTarget.workFromBits(bits).toDouble() }.getOrDefault(0.0)
+            } else {
+                0.0
+            }
+        }
+
+        val series = visCache.series
+        val avgCadenceSecs = if (series.size >= 2) {
+            val firstTs = series.first().timestampSecs
+            val lastTs = series.last().timestampSecs
+            val dt = (lastTs - firstTs).coerceAtLeast(1L).toDouble()
+            dt / (series.size - 1).toDouble()
+        } else {
+            0.0
+        }
+
+        val networkHashrate = when {
+            series.isNotEmpty() -> {
+                val recent = series.takeLast(12)
+                recent.sumOf { it.impliedHashrateHps } / recent.size.toDouble()
+            }
+            expectedHashes > 0.0 -> expectedHashes / targetBlockTime.toDouble()
+            telemetry.poolConnected && telemetry.poolHashrateHps > 0.0 -> telemetry.poolHashrateHps
+            else -> 0.0
+        }
+
+        val yourHashrate = telemetry.liveHashrateHps.coerceAtLeast(0.0)
+        val expectedTimeToBlock = if (yourHashrate > 0.0 && expectedHashes > 0.0) {
+            expectedHashes / yourHashrate
+        } else {
+            0.0
+        }
+
+        val nowSecs = System.currentTimeMillis() / 1_000L
+        val lastBlockAgeSecs = if (visCache.tipTimestampSecs > 0L) {
+            (nowSecs - visCache.tipTimestampSecs).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+
+        val maturity = info?.coinbaseMaturity?.takeIf { it > 0L } ?: params.coinbaseMaturity
+        val countdowns = if (chainHeight > 0L) {
+            walletState.utxos
+                .filter { it.utxo.isCoinbase }
+                .mapNotNull { u ->
+                    val unlockHeight = u.outpoint.height + maturity
+                    val remBlocks = (unlockHeight - chainHeight).coerceAtLeast(0L)
+                    if (remBlocks <= 0L) {
+                        null
+                    } else {
+                        MaturityCountdownUi(
+                            txidHex = HexCodec.encode(u.utxo.txid),
+                            amountGrains = u.utxo.output.amount,
+                            minedHeight = u.outpoint.height,
+                            unlockHeight = unlockHeight,
+                            remainingBlocks = remBlocks,
+                            estimatedRemainingSecs = remBlocks * targetBlockTime,
+                        )
+                    }
+                }
+                .sortedBy { it.remainingBlocks }
+        } else {
+            emptyList()
+        }
+
+        val sourceLabel = when {
+            nodeState.isConnected -> "Node RPC"
+            telemetry.poolConnected -> "Pool Live"
+            else -> "Offline"
+        }
+
+        return VisualizerUiState(
+            isConnectedOrPoolActive = nodeState.isConnected || telemetry.poolConnected,
+            dataSourceLabel = sourceLabel,
+            networkLabel = reportedNet.name,
+            chainHeight = chainHeight,
+            connectedPeers = info?.connectedPeers ?: 0,
+            mempoolLen = info?.mempoolLen ?: 0,
+            mempoolBytes = info?.mempoolBytes ?: 0L,
+            lastBlockAgeSecs = lastBlockAgeSecs,
+            targetBlockTimeSecs = targetBlockTime,
+            yourHashrateHps = yourHashrate,
+            networkHashrateHps = networkHashrate,
+            expectedHashesPerBlock = expectedHashes,
+            expectedTimeToBlockSecs = expectedTimeToBlock,
+            avgBlockCadenceSecs = avgCadenceSecs,
+            bestDifficultyRoll = telemetry.bestDifficultyRoll,
+            oddsHorizons = VisualizerUiState.defaultOddsHorizons(yourHashrate, expectedHashes),
+            hashrateSeries = series,
+            maturityCountdowns = countdowns,
+            recentMiners = visCache.recentMiners,
+            isRefreshing = visCache.isRefreshing,
         )
     }
 
@@ -2771,6 +3140,14 @@ class MainViewModel(
         val isSyncingNow: Boolean = false,
         val isTestingConnection: Boolean = false,
         val testConnectionResult: String? = null,
+    )
+
+    private data class VisualizerChainCache(
+        val fetchedHeight: Long = -1L,
+        val tipTimestampSecs: Long = 0L,
+        val series: List<BlockAnalyticsPointUi> = emptyList(),
+        val recentMiners: List<MinerDominanceUi> = emptyList(),
+        val isRefreshing: Boolean = false,
     )
 
     class Factory(

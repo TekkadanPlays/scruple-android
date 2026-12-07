@@ -43,6 +43,9 @@ object ScrupleConstants {
     /** Maximum inputs, outputs, and auth entries per transaction. */
     const val MAX_TX_IO: Int = 1_024
 
+    /** Maximum outputs allowed by standard mempool/wallet relay policy. */
+    const val MAX_STANDARD_TX_OUTPUTS: Int = 64
+
     /** Maximum transactions per block (wire decode upper bound). */
     const val MAX_TX_PER_BLOCK: Int = 10_000
 
@@ -272,6 +275,7 @@ data class NetworkParams(
             "seed1.scruple.money:18333",
             "seed2.scruple.money:18333",
             "seed3.scruple.money:18333",
+            "vm-2294.lnvps.cloud:18333",
         )
 
         val TESTNET_DNS_SEEDS: List<String> = listOf(

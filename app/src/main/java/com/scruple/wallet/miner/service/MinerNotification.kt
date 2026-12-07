@@ -9,6 +9,7 @@ import android.content.Intent
 import androidx.core.app.NotificationCompat
 import com.scruple.wallet.R
 import com.scruple.wallet.miner.MinerStatus
+import com.scruple.wallet.miner.MinerTargetMode
 import com.scruple.wallet.miner.MinerTelemetry
 
 /**
@@ -69,10 +70,15 @@ object MinerNotification {
 
         val title = when (telemetry.status) {
             MinerStatus.MINING -> {
-                if (telemetry.currentHeight > 0L) {
-                    "Scruple Mining · #${telemetry.currentHeight}"
+                val prefix = if (telemetry.targetMode == MinerTargetMode.POOL) {
+                    telemetry.poolName.ifBlank { "Pool Mining" }
                 } else {
                     "Scruple Mining"
+                }
+                if (telemetry.currentHeight > 0L) {
+                    "$prefix · #${telemetry.currentHeight}"
+                } else {
+                    prefix
                 }
             }
             MinerStatus.INITIALIZING_RANDOMX -> "Initializing RandomX..."
@@ -85,9 +91,14 @@ object MinerNotification {
 
         val modeLabel = if (telemetry.fullMemoryActive) "Full 2 GB" else "Light 256 MB"
         val blocksLabel = "${telemetry.blocksAccepted} block${if (telemetry.blocksAccepted == 1L) "" else "s"}"
+        val poolSharesLabel = "${telemetry.poolAcceptedShares} share${if (telemetry.poolAcceptedShares == 1uL) "" else "s"}"
         val contentText = when (telemetry.status) {
             MinerStatus.MINING -> {
-                "${formatHashrate(telemetry.liveHashrateHps)} · $blocksLabel · $modeLabel"
+                if (telemetry.targetMode == MinerTargetMode.POOL) {
+                    "${formatHashrate(telemetry.liveHashrateHps)} · $poolSharesLabel · $modeLabel"
+                } else {
+                    "${formatHashrate(telemetry.liveHashrateHps)} · $blocksLabel · $modeLabel"
+                }
             }
             MinerStatus.INITIALIZING_RANDOMX -> {
                 "Preparing RandomX memory ($modeLabel)..."

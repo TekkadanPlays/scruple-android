@@ -15,6 +15,7 @@ import com.scruple.wallet.data.settings.SettingsRepository
 import com.scruple.wallet.data.settings.ThemeMode
 import com.scruple.wallet.data.store.FileWalletStore
 import com.scruple.wallet.miner.MinerController
+import com.scruple.wallet.miner.MinerTargetMode
 import com.scruple.wallet.miner.pow.MemoryGuard
 import com.scruple.wallet.miner.pow.RandomXHasher
 import com.scruple.wallet.network.node.EmbeddedNodeBackend
@@ -719,6 +720,41 @@ class MainViewModelTest {
         assertFalse(allRows[0].confirmed)
         assertFalse(allRows[1].confirmed)
         assertTrue(allRows.drop(2).all { it.confirmed })
+    }
+
+    @Test
+    fun openPoolProfileCreationDoesNotRequireRpcNode() = runBlocking {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = okJson("{}")
+        }
+        val (container, vm) = createContainer()
+        container.initialize(seedDefaultNodeIfEmpty = false)
+        container.walletRepository.createWallet(name = "pool-wallet", passphrase = null).getOrThrow()
+        waitUntil { vm.minerUiState.value.walletReady }
+
+        // Default savedPools must be empty (zero pool lock-in)
+        assertTrue(vm.minerUiState.value.savedPools.isEmpty())
+
+        vm.minerActions.onOpenAddPool()
+        waitUntil { vm.minerUiState.value.poolEditor.isVisible }
+
+        vm.minerActions.onPoolEditorNameChanged("Self-Hosted Pool")
+        vm.minerActions.onPoolEditorUrlChanged("wss://my-pool.example.com/ws")
+        vm.minerActions.onPoolEditorWorkerChanged("galaxy-s25")
+        vm.minerActions.onSavePoolEditor()
+
+        waitUntil { vm.minerUiState.value.savedPools.size == 1 && !vm.minerUiState.value.poolEditor.isVisible }
+
+        val minerState = vm.minerUiState.value
+        assertEquals(MinerTargetMode.POOL, minerState.targetMode)
+        assertEquals("Self-Hosted Pool", minerState.activePool?.name)
+        assertFalse(minerState.nodeConnected)
+        assertTrue("Pool mining must be startable without an active RPC node", minerState.canStartMining)
+
+        // Visualizer tab renders cleanly even offline
+        vm.selectDestination(ScrupleDestination.VISUALIZER)
+        waitUntil { vm.selectedDestination.value == ScrupleDestination.VISUALIZER }
+        assertEquals("Offline", vm.visualizerUiState.value.dataSourceLabel)
     }
 
     private fun okJson(resultJson: String): MockResponse =

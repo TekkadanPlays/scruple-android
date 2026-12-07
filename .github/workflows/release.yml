@@ -70,7 +70,7 @@ jobs:
             echo "ERROR: Missing Android signing secrets" >&2
             exit 1
           fi
-          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 -d > release.keystore
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '[:space:]' | base64 -d > release.keystore
           printf 'storeFile=release.keystore\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
             "${ANDROID_KEYSTORE_PASSWORD}" "${ANDROID_KEY_ALIAS}" "${ANDROID_KEY_PASSWORD}" > keystore.properties
 

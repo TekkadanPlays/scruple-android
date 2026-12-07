@@ -1,6 +1,7 @@
 package com.scruple.wallet.miner
 
 import com.scruple.wallet.miner.pool.PoolProtocol
+import com.scruple.wallet.miner.pool.PoolRestClient
 import com.scruple.wallet.miner.pow.PowTarget
 import com.scruple.wallet.miner.pow.RandomXHasher
 import kotlinx.coroutines.runBlocking
@@ -260,5 +261,108 @@ class PoolProtocolAndMinerTest {
             controller.stopAndJoin()
             runCatching { server.shutdown() }
         }
+    }
+
+    @Test
+    fun poolRestClientFetchesStatsAndFallsBackBetweenLegacyAndBech32mAddresses() = kotlinx.coroutines.runBlocking {
+        val hash = ByteArray(32) { 0x42 }
+        val legacyAddr = com.scruple.wallet.core.crypto.AddressCodec.formatLegacy(1, hash)
+        val bechAddr = com.scruple.wallet.core.crypto.AddressCodec.formatBech32m(
+            com.scruple.wallet.core.params.Network.MAINNET,
+            1,
+            hash,
+        )
+
+        val server = MockWebServer()
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/custom/api/v1/stats" -> MockResponse().setResponseCode(200).setBody(
+                        """
+                        {
+                          "pool_name": "Community Pool",
+                          "network": "mainnet",
+                          "fee_bps": 100,
+                          "coinbase_maturity": 24,
+                          "min_payout_grains": 10000000,
+                          "height": 745,
+                          "network_target_bits": "0x1e0fffff",
+                          "active_workers": 2,
+                          "unique_miners_connected": 2,
+                          "pool_hashrate_hps": 1850,
+                          "round_shares": 99,
+                          "blocks_found": 3,
+                          "blocks_confirmed": 2,
+                          "total_paid_grains": 198000000,
+                          "active_worker_list": [
+                            { "worker_id": "w1", "address_short": "xsl1p..mv05j", "worker_name": "phone", "reported_hps": 103, "share_difficulty": 1024, "best_difficulty": 4096 }
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                    path.endsWith("/api/v1/miner/$bechAddr") -> MockResponse().setResponseCode(200).setBody(
+                        """
+                        {
+                          "found": true,
+                          "account": {
+                            "address": "$bechAddr",
+                            "pending_grains": 2500000,
+                            "paid_grains": 99000000,
+                            "accepted_shares": 14,
+                            "rejected_shares": 0,
+                            "best_difficulty": 8192,
+                            "blocks_found": 1
+                          },
+                          "active_workers": [
+                            { "worker_id": "w2", "address_short": "xsl1p..mv05j", "worker_name": "desktop", "reported_hps": 1747, "share_difficulty": 8192, "best_difficulty": 8192 }
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                    else -> MockResponse().setResponseCode(200).setBody("""{"found":false,"account":{},"active_workers":[]}""")
+                }
+            }
+        }
+        server.start()
+        try {
+            val wsUrl = server.url("/custom/ws/pool").toString().replaceFirst("http://", "ws://")
+            assertEquals(
+                "https://pool.example.com/custom",
+                PoolRestClient.deriveHttpBaseUrl("wss://pool.example.com/custom/ws?token=1"),
+            )
+            val overview = PoolRestClient()
+                .fetchOverview(wsUrl, legacyAddr, com.scruple.wallet.core.params.Network.MAINNET)
+                .getOrThrow()
+            assertEquals("Community Pool", overview.poolName)
+            assertEquals(1850.0, overview.poolHashrateHps, 0.1)
+            assertEquals(2, overview.activeWorkers)
+            assertEquals(2_500_000L, overview.minerAccount?.pendingGrains)
+            assertEquals(99_000_000L, overview.minerAccount?.paidGrains)
+            assertEquals(8192uL, overview.minerAccount?.bestDifficulty)
+        } finally {
+            runCatching { server.shutdown() }
+        }
+    }
+
+    @Test
+    fun visualizerRandomxEpochAndDualOddsMatchConsensusBoundaries() {
+        val e0 = com.scruple.wallet.ui.visualizer.VisualizerUiState.computeRandomxEpoch(736L)
+        assertEquals(0L, e0.epochIndex)
+        assertEquals(736L, e0.blocksIntoEpoch)
+        assertEquals(2112L - 736L, e0.blocksUntilRotation)
+
+        val e1 = com.scruple.wallet.ui.visualizer.VisualizerUiState.computeRandomxEpoch(2_112L)
+        assertEquals(1L, e1.epochIndex)
+        assertEquals(0L, e1.blocksIntoEpoch)
+        assertEquals(2_048L, e1.blocksUntilRotation)
+
+        val odds = com.scruple.wallet.ui.visualizer.VisualizerUiState.defaultOddsHorizons(
+            yourHashrateHps = 100.0,
+            expectedHashesPerBlock = 1_000_000.0,
+            poolHashrateHps = 2_000.0,
+        )
+        assertEquals(3, odds.size)
+        assertTrue(odds[1].poolProbabilityPct > odds[1].probabilityPct)
     }
 }

@@ -358,7 +358,11 @@ class MainViewModelTest {
         vm.minerActions.onPauseOnThermalChanged(false)
         vm.minerActions.onFullMemoryChanged(true) // gated by 4 GB RAM!
 
-        waitUntil { vm.minerUiState.value.threads == 3 && !vm.minerUiState.value.requireCharging }
+        waitUntil {
+            vm.minerUiState.value.threads == 3 &&
+                !vm.minerUiState.value.requireCharging &&
+                !vm.minerUiState.value.pauseOnThermalThrottle
+        }
         assertFalse(vm.minerUiState.value.pauseOnThermalThrottle)
         assertFalse("Full-Memory must stay disabled on 4 GB RAM device", vm.minerUiState.value.fullMemoryRequested)
         assertFalse(vm.minerUiState.value.fullMemorySupported)

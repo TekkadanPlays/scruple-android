@@ -30,6 +30,8 @@ import com.scruple.wallet.miner.MinerTelemetry
 import com.scruple.wallet.miner.MiningMode
 import com.scruple.wallet.miner.PayoutAddress
 import com.scruple.wallet.miner.pool.PoolProtocol
+import com.scruple.wallet.miner.pool.PoolRestClient
+import com.scruple.wallet.miner.pool.PoolRestOverview
 import com.scruple.wallet.miner.pow.MemoryGuard
 import com.scruple.wallet.miner.pow.PowTarget
 import com.scruple.wallet.network.dto.AddressHistoryEntryDto
@@ -75,7 +77,10 @@ import com.scruple.wallet.ui.node.ThemeOption
 import com.scruple.wallet.ui.visualizer.BlockAnalyticsPointUi
 import com.scruple.wallet.ui.visualizer.MaturityCountdownUi
 import com.scruple.wallet.ui.visualizer.MinerDominanceUi
+import com.scruple.wallet.ui.visualizer.PoolOptionUi
+import com.scruple.wallet.ui.visualizer.PoolWorkerUi
 import com.scruple.wallet.ui.visualizer.VisualizerActions
+import com.scruple.wallet.ui.visualizer.VisualizerScopeUi
 import com.scruple.wallet.ui.visualizer.VisualizerUiState
 import com.scruple.wallet.ui.wallet.ActiveMinerBannerUi
 import com.scruple.wallet.ui.wallet.BalanceBreakdownUi
@@ -164,6 +169,7 @@ class MainViewModel(
     private val _poolEditor = MutableStateFlow(PoolEditorUiState())
     private val _visualizerLocal = MutableStateFlow(VisualizerChainCache())
     private val _fallbackPayout = MutableStateFlow<PayoutAddress?>(null)
+    private val poolRestClient = PoolRestClient()
 
     private val vaultConfigs = LinkedHashMap<String, MultisigConfig>()
     private val vaultUtxosCache = LinkedHashMap<String, List<SpendableUtxo>>()
@@ -257,8 +263,9 @@ class MainViewModel(
         container.walletRepository.state,
         container.minerRepository.telemetry,
         _visualizerLocal,
-    ) { nodeState, walletState, telemetry, visCache ->
-        buildVisualizerUiState(nodeState, walletState, telemetry, visCache)
+        settingsState,
+    ) { nodeState, walletState, telemetry, visCache, appSettings ->
+        buildVisualizerUiState(nodeState, walletState, telemetry, visCache, appSettings)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
@@ -347,6 +354,16 @@ class MainViewModel(
                 if (isConnected && height > 0L && height != _visualizerLocal.value.fetchedHeight) {
                     launch(ioDispatcher) { refreshVisualizerAnalytics() }
                 }
+            }
+        }
+
+        // Poll Pool REST telemetry every 6s strictly while Visualizer tab is open and a pool is configured.
+        viewModelScope.launch(ioDispatcher) {
+            while (true) {
+                if (_selectedDestination.value == ScrupleDestination.VISUALIZER) {
+                    refreshPoolVisualizerRest()
+                }
+                kotlinx.coroutines.delay(6_000L)
             }
         }
     }
@@ -1721,6 +1738,20 @@ class MainViewModel(
         onRefresh = {
             viewModelScope.launch(ioDispatcher) {
                 refreshVisualizerAnalytics(force = true)
+                refreshPoolVisualizerRest()
+            }
+        },
+        onScopeSelected = { nextScope ->
+            _visualizerLocal.update { it.copy(scopeOverride = nextScope) }
+            if (nextScope != VisualizerScopeUi.DEVICE) {
+                viewModelScope.launch(ioDispatcher) { refreshPoolVisualizerRest() }
+            }
+        },
+        onPoolSelected = { poolId ->
+            viewModelScope.launch {
+                container.settingsRepository.setActivePoolId(poolId)
+                _visualizerLocal.update { it.copy(poolRest = null, poolRestError = null) }
+                launch(ioDispatcher) { refreshPoolVisualizerRest() }
             }
         },
     )
@@ -2129,13 +2160,38 @@ class MainViewModel(
         }
 
         val tipTs = headers.lastOrNull()?.timestamp ?: 0L
-        _visualizerLocal.value = VisualizerChainCache(
-            fetchedHeight = tipHeight,
-            tipTimestampSecs = tipTs,
-            series = points,
-            recentMiners = dominance,
-            isRefreshing = false,
-        )
+        _visualizerLocal.update { cur ->
+            cur.copy(
+                fetchedHeight = tipHeight,
+                tipTimestampSecs = tipTs,
+                series = points,
+                recentMiners = dominance,
+                isRefreshing = false,
+            )
+        }
+    }
+
+    private suspend fun refreshPoolVisualizerRest() {
+        val settings = settingsState.value
+        val tel = container.minerRepository.telemetry.value
+        val activePool = settings.savedPools.firstOrNull { it.id == settings.activePoolId }
+            ?: settings.savedPools.firstOrNull()
+        val poolUrl = tel.poolUrl.takeIf { tel.targetMode == MinerTargetMode.POOL && it.isNotBlank() }
+            ?: activePool?.url?.takeIf { it.isNotBlank() }
+            ?: return
+
+        val payoutAddr = activePool?.customPayoutAddress?.trim()?.takeIf { it.isNotEmpty() }
+            ?: tel.activePayoutAddress?.address?.trim()?.takeIf { it.isNotEmpty() }
+            ?: container.walletRepository.state.value.addresses.firstOrNull { !it.isChange }?.bech32mAddress
+        val net = container.walletRepository.state.value.activeNetwork
+
+        val res = poolRestClient.fetchOverview(poolUrl, payoutAddr, net)
+        _visualizerLocal.update { cur ->
+            res.fold(
+                onSuccess = { overview -> cur.copy(poolRest = overview, poolRestError = null) },
+                onFailure = { err -> cur.copy(poolRestError = err.message) },
+            )
+        }
     }
 
     private fun openSendSheet(prefillRecipient: String?, enableCoinControl: Boolean) {
@@ -2649,6 +2705,7 @@ class MainViewModel(
         walletState: WalletRepoState,
         telemetry: MinerTelemetry,
         visCache: VisualizerChainCache,
+        appSettings: AppSettings,
     ): VisualizerUiState {
         val reportedNet = nodeState.chainInfo?.network
             ?.takeIf { it.isNotBlank() }
@@ -2656,22 +2713,36 @@ class MainViewModel(
             ?: walletState.activeNetwork
         val params = NetworkParams.forNetwork(reportedNet)
         val info = nodeState.chainInfo
+        val rest = visCache.poolRest
         val chainHeight = info?.height?.takeIf { it > 0L }
             ?: telemetry.currentHeight.takeIf { it > 0L }
+            ?: rest?.height?.takeIf { it > 0L }
             ?: walletState.chainHeight
         val targetBlockTime = params.targetBlockTimeSecs.coerceAtLeast(1L)
 
-        val expectedHashes = run {
+        val resolvedBits: Int = run {
             val rpcBits = info?.nextTargetBits?.removePrefix("0x")?.removePrefix("0X")?.toUIntOrNull(16)?.toInt()
-            val bits = rpcBits ?: telemetry.currentTargetBits
-            if (bits != 0) {
-                runCatching { PowTarget.workFromBits(bits).toDouble() }.getOrDefault(0.0)
-            } else {
-                0.0
-            }
+            val restBits = rest?.networkTargetBits?.removePrefix("0x")?.removePrefix("0X")?.toUIntOrNull(16)?.toInt()
+            rpcBits ?: telemetry.currentTargetBits.takeIf { it != 0 } ?: restBits ?: params.initialTargetBits.toInt()
         }
+        val expectedHashes = if (resolvedBits != 0) {
+            runCatching { PowTarget.workFromBits(resolvedBits).toDouble() }.getOrDefault(0.0)
+        } else {
+            0.0
+        }
+        val genesisExpected = runCatching {
+            PowTarget.workFromBits(params.initialTargetBits.toInt()).toDouble()
+        }.getOrDefault(1.0).coerceAtLeast(1.0)
+        val genesisMultiple = if (expectedHashes > 0.0) expectedHashes / genesisExpected else 1.0
 
         val series = visCache.series
+        val tipWork = series.lastOrNull()?.difficultyWork?.takeIf { it > 0.0 } ?: expectedHashes
+        val nextDiffDeltaPct = if (tipWork > 0.0 && expectedHashes > 0.0) {
+            ((expectedHashes - tipWork) / tipWork) * 100.0
+        } else {
+            0.0
+        }
+
         val avgCadenceSecs = if (series.size >= 2) {
             val firstTs = series.first().timestampSecs
             val lastTs = series.last().timestampSecs
@@ -2681,19 +2752,39 @@ class MainViewModel(
             0.0
         }
 
+        val activePool = appSettings.savedPools.firstOrNull { it.id == appSettings.activePoolId }
+            ?: appSettings.savedPools.firstOrNull()
+        val poolConfigured = activePool != null || (telemetry.targetMode == MinerTargetMode.POOL && telemetry.poolUrl.isNotBlank())
+        val effectiveScope = visCache.scopeOverride ?: if (poolConfigured) {
+            VisualizerScopeUi.BOTH
+        } else {
+            VisualizerScopeUi.DEVICE
+        }
+
+        val mergedPoolHps = when {
+            telemetry.poolConnected && telemetry.poolHashrateHps > 0.0 -> telemetry.poolHashrateHps
+            rest != null -> rest.poolHashrateHps
+            else -> telemetry.poolHashrateHps
+        }.coerceAtLeast(0.0)
+
         val networkHashrate = when {
             series.isNotEmpty() -> {
                 val recent = series.takeLast(12)
                 recent.sumOf { it.impliedHashrateHps } / recent.size.toDouble()
             }
             expectedHashes > 0.0 -> expectedHashes / targetBlockTime.toDouble()
-            telemetry.poolConnected && telemetry.poolHashrateHps > 0.0 -> telemetry.poolHashrateHps
+            mergedPoolHps > 0.0 -> mergedPoolHps
             else -> 0.0
         }
 
         val yourHashrate = telemetry.liveHashrateHps.coerceAtLeast(0.0)
         val expectedTimeToBlock = if (yourHashrate > 0.0 && expectedHashes > 0.0) {
             expectedHashes / yourHashrate
+        } else {
+            0.0
+        }
+        val poolExpectedTimeToBlock = if (mergedPoolHps > 0.0 && expectedHashes > 0.0) {
+            expectedHashes / mergedPoolHps
         } else {
             0.0
         }
@@ -2730,16 +2821,72 @@ class MainViewModel(
             emptyList()
         }
 
+        val poolPendingGrains = if (telemetry.poolPendingGrains > 0uL) {
+            telemetry.poolPendingGrains.toLong()
+        } else {
+            rest?.minerAccount?.pendingGrains ?: 0L
+        }
+        val poolPaidGrains = if (telemetry.poolPaidGrains > 0uL) {
+            telemetry.poolPaidGrains.toLong()
+        } else {
+            rest?.minerAccount?.paidGrains ?: 0L
+        }
+        val poolAcceptedShares = if (telemetry.poolAcceptedShares > 0uL) {
+            telemetry.poolAcceptedShares.toLong()
+        } else {
+            rest?.minerAccount?.acceptedShares ?: 0L
+        }
+        val poolRejectedShares = if (telemetry.poolRejectedShares > 0uL) {
+            telemetry.poolRejectedShares.toLong()
+        } else {
+            rest?.minerAccount?.rejectedShares ?: 0L
+        }
+        val bestDiff = maxOf(
+            telemetry.bestDifficultyRoll,
+            rest?.minerAccount?.bestDifficulty ?: 0uL,
+        )
+
         val sourceLabel = when {
+            nodeState.isConnected && (telemetry.poolConnected || rest != null) -> "Node + Pool"
             nodeState.isConnected -> "Node RPC"
             telemetry.poolConnected -> "Pool Live"
+            rest != null -> "Pool REST"
             else -> "Offline"
         }
 
         return VisualizerUiState(
-            isConnectedOrPoolActive = nodeState.isConnected || telemetry.poolConnected,
+            isConnectedOrPoolActive = nodeState.isConnected || telemetry.poolConnected || rest != null,
             dataSourceLabel = sourceLabel,
             networkLabel = reportedNet.name,
+            scope = effectiveScope,
+            savedPools = appSettings.savedPools.map { PoolOptionUi(it.id, it.name) },
+            selectedPoolId = activePool?.id,
+            poolConfigured = poolConfigured,
+            poolConnectedOrRestOk = telemetry.poolConnected || rest != null,
+            poolName = telemetry.poolName.ifBlank { rest?.poolName.orEmpty().ifBlank { activePool?.name.orEmpty() } },
+            poolFeeBps = if (telemetry.poolFeeBps > 0) telemetry.poolFeeBps else (rest?.feeBps ?: 0),
+            poolHashrateHps = mergedPoolHps,
+            poolActiveWorkers = rest?.activeWorkers ?: telemetry.poolWorkers,
+            poolUniqueMiners = rest?.uniqueMinersConnected ?: 0,
+            poolBlocksFound = rest?.blocksFound ?: telemetry.blocksFound.toInt(),
+            poolBlocksConfirmed = rest?.blocksConfirmed ?: 0,
+            poolRoundShares = rest?.roundShares ?: 0L,
+            poolMinPayoutGrains = rest?.minPayoutGrains ?: 0L,
+            poolTotalPaidGrains = rest?.totalPaidGrains ?: 0L,
+            poolPendingGrains = poolPendingGrains,
+            poolPaidGrains = poolPaidGrains,
+            poolAcceptedShares = poolAcceptedShares,
+            poolRejectedShares = poolRejectedShares,
+            poolExpectedTimeToBlockSecs = poolExpectedTimeToBlock,
+            poolWorkers = rest?.activeWorkerList.orEmpty().map { w ->
+                PoolWorkerUi(
+                    workerName = w.workerName,
+                    addressShort = w.addressShort,
+                    reportedHps = w.reportedHps,
+                    shareDifficulty = w.shareDifficulty,
+                    bestDifficulty = w.bestDifficulty,
+                )
+            },
             chainHeight = chainHeight,
             connectedPeers = info?.connectedPeers ?: 0,
             mempoolLen = info?.mempoolLen ?: 0,
@@ -2749,10 +2896,14 @@ class MainViewModel(
             yourHashrateHps = yourHashrate,
             networkHashrateHps = networkHashrate,
             expectedHashesPerBlock = expectedHashes,
+            nextTargetBitsHex = if (resolvedBits != 0) PowTarget.formatTargetBitsHex(resolvedBits) else "",
+            genesisDifficultyMultiple = genesisMultiple,
+            nextDifficultyDeltaPct = nextDiffDeltaPct,
             expectedTimeToBlockSecs = expectedTimeToBlock,
             avgBlockCadenceSecs = avgCadenceSecs,
-            bestDifficultyRoll = telemetry.bestDifficultyRoll,
-            oddsHorizons = VisualizerUiState.defaultOddsHorizons(yourHashrate, expectedHashes),
+            bestDifficultyRoll = bestDiff,
+            randomxEpoch = VisualizerUiState.computeRandomxEpoch(chainHeight),
+            oddsHorizons = VisualizerUiState.defaultOddsHorizons(yourHashrate, expectedHashes, mergedPoolHps),
             hashrateSeries = series,
             maturityCountdowns = countdowns,
             recentMiners = visCache.recentMiners,
@@ -3148,6 +3299,9 @@ class MainViewModel(
         val series: List<BlockAnalyticsPointUi> = emptyList(),
         val recentMiners: List<MinerDominanceUi> = emptyList(),
         val isRefreshing: Boolean = false,
+        val scopeOverride: VisualizerScopeUi? = null,
+        val poolRest: PoolRestOverview? = null,
+        val poolRestError: String? = null,
     )
 
     class Factory(

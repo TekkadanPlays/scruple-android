@@ -50,9 +50,8 @@ jobs:
           workspaces: native/scruple-node-jni
 
       - name: Build embedded node JNI libraries
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.0.12077973
         run: |
+          export ANDROID_NDK_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk/27.0.12077973"
           chmod +x ./native/scruple-node-jni/build-android.sh ./gradlew
           ./native/scruple-node-jni/build-android.sh
 

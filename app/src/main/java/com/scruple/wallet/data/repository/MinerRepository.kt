@@ -187,6 +187,10 @@ class MinerRepository(
         val validUrl = PoolProtocol.validatePoolUrl(poolProfile.url).getOrThrow()
         val settings = settingsRepository.getSettings()
         val prefs = settings.minerPreferences
+        if (prefs.fullMemory) {
+            // Free ~300 MB of in-process embedded node RAM before allocating the 2 GB RandomX dataset.
+            runCatching { nodeManager.stopEmbeddedNode() }
+        }
         val customAddr = poolProfile.customPayoutAddress.trim()
         val rewardAddress = if (customAddr.isNotEmpty()) {
             val activeNetwork = walletRepository.state.value.activeNetwork

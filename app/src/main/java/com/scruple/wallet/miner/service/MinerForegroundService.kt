@@ -60,6 +60,8 @@ class MinerForegroundService : Service() {
     private var lastNotificationUpdateMs = 0L
     private var lastNotifiedStatus: MinerStatus? = null
     private var lastNotifiedBlocks: Long = -1L
+    private var lastNotifiedConnecting: Boolean = false
+    private var lastNotifiedFullMem: Boolean = false
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -241,6 +243,8 @@ class MinerForegroundService : Service() {
         lastNotificationUpdateMs = System.currentTimeMillis()
         lastNotifiedStatus = telemetry.status
         lastNotifiedBlocks = telemetry.blocksAccepted
+        lastNotifiedConnecting = telemetry.connectingPool
+        lastNotifiedFullMem = telemetry.fullMemoryActive
     }
 
     private fun maybeUpdateNotification(telemetry: MinerTelemetry) {
@@ -249,7 +253,9 @@ class MinerForegroundService : Service() {
         }
         val now = System.currentTimeMillis()
         val importantChange = telemetry.status != lastNotifiedStatus ||
-            telemetry.blocksAccepted != lastNotifiedBlocks
+            telemetry.blocksAccepted != lastNotifiedBlocks ||
+            telemetry.connectingPool != lastNotifiedConnecting ||
+            telemetry.fullMemoryActive != lastNotifiedFullMem
         if (!importantChange && now - lastNotificationUpdateMs < NOTIFICATION_THROTTLE_MS) {
             return
         }
@@ -262,6 +268,8 @@ class MinerForegroundService : Service() {
         lastNotificationUpdateMs = now
         lastNotifiedStatus = telemetry.status
         lastNotifiedBlocks = telemetry.blocksAccepted
+        lastNotifiedConnecting = telemetry.connectingPool
+        lastNotifiedFullMem = telemetry.fullMemoryActive
     }
 
     private fun syncWakeLock(status: MinerStatus) {

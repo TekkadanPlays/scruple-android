@@ -7,7 +7,7 @@ JNI_LIBS_DIR="${PROJECT_ROOT}/app/src/main/jniLibs"
 HOST_LIBS_DIR="${PROJECT_ROOT}/native/host-libs"
 
 ANDROID_SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/home/barry/Android/Sdk}}"
-NDK_DIR="${ANDROID_NDK_HOME:-}"
+NDK_DIR="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
 if [[ -z "${NDK_DIR}" ]]; then
     # Prefer NDK 27, fall back to latest installed
     if [[ -d "${ANDROID_SDK}/ndk/27.0.12077973" ]]; then

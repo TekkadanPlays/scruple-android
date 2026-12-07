@@ -34,8 +34,9 @@ class PoolProtocolAndMinerTest {
             ),
         )
         val helloObj = Json.parseToJsonElement(hello).jsonObject
-        assertEquals("hello", helloObj["op"]?.jsonPrimitive?.content)
+        assertEquals("hello", helloObj["type"]?.jsonPrimitive?.content)
         assertEquals("scruple-pool-v1", helloObj["protocol"]?.jsonPrimitive?.content)
+        assertEquals("143", helloObj["reported_hps"]?.jsonPrimitive?.content)
 
         val submit = PoolProtocol.encodeClientMsg(
             PoolProtocol.ClientMsg.Submit(
@@ -47,12 +48,14 @@ class PoolProtocolAndMinerTest {
             ),
         )
         val submitObj = Json.parseToJsonElement(submit).jsonObject
-        assertEquals("submit", submitObj["op"]?.jsonPrimitive?.content)
+        assertEquals("submit", submitObj["type"]?.jsonPrimitive?.content)
         assertEquals(largeNonce.toString(), submitObj["nonce"]?.jsonPrimitive?.content)
+        assertEquals("143", submitObj["reported_hps"]?.jsonPrimitive?.content)
+        assertFalse(submit.contains("142.5"))
 
         val jobRaw = """
             {
-              "op":"job",
+              "type":"job",
               "job_id":"job-1",
               "height":4501,
               "header_hex":"${"aa".repeat(PowTarget.HEADER_SIZE)}",
@@ -74,7 +77,7 @@ class PoolProtocolAndMinerTest {
 
         val ackRaw = """
             {
-              "op":"share_ack",
+              "type":"share_ack",
               "req_id":42,
               "accepted":true,
               "block_found":false,
@@ -148,13 +151,13 @@ class PoolProtocolAndMinerTest {
                 object : WebSocketListener() {
                     override fun onMessage(webSocket: WebSocket, text: String) {
                         val obj = Json.parseToJsonElement(text).jsonObject
-                        when (obj["op"]?.jsonPrimitive?.content) {
+                        when (obj["type"]?.jsonPrimitive?.content) {
                             "hello" -> {
                                 gotHello.countDown()
                                 webSocket.send(
                                     """
                                     {
-                                      "op":"welcome",
+                                      "type":"welcome",
                                       "protocol":"scruple-pool-v1",
                                       "pool_name":"Open Community Pool",
                                       "network":"testnet",
@@ -169,7 +172,7 @@ class PoolProtocolAndMinerTest {
                                 webSocket.send(
                                     """
                                     {
-                                      "op":"job",
+                                      "type":"job",
                                       "job_id":"j-1",
                                       "height":101,
                                       "header_hex":"${"00".repeat(PowTarget.HEADER_SIZE)}",
@@ -189,7 +192,7 @@ class PoolProtocolAndMinerTest {
                                 webSocket.send(
                                     """
                                     {
-                                      "op":"share_ack",
+                                      "type":"share_ack",
                                       "req_id":$reqId,
                                       "accepted":true,
                                       "block_found":false,

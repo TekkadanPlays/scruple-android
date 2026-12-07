@@ -47,12 +47,15 @@ jobs:
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: native/scruple-node-jni
+          workspaces: |
+            native/sqisign-jni
+            native/scruple-node-jni
 
-      - name: Build embedded node JNI libraries
+      - name: Build SQIsign and embedded node JNI libraries
         run: |
           export ANDROID_NDK_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk/27.0.12077973"
-          chmod +x ./native/scruple-node-jni/build-android.sh ./gradlew
+          chmod +x ./native/sqisign-jni/build-android.sh ./native/scruple-node-jni/build-android.sh ./gradlew
+          ./native/sqisign-jni/build-android.sh
           ./native/scruple-node-jni/build-android.sh
 
       - name: Run full debug unit test suite (JVM + Robolectric + Linux JNI)

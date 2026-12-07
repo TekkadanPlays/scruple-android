@@ -60,9 +60,9 @@ fn stop_active_node_locked(slot: &mut NodeSlot) {
 
         // Wait until detached P2P/RPC loops drop all Arc<NodeContext> clones so
         // TCP sockets and the redb `chain.redb` file lock are 100% released.
-        let deadline = Instant::now() + Duration::from_millis(3_000);
+        let deadline = Instant::now() + Duration::from_millis(15_000);
         while weak.strong_count() > 0 && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(20));
+            thread::sleep(Duration::from_millis(25));
         }
     }
 }
@@ -102,18 +102,41 @@ fn start_node_impl(
     };
 
     let mut pow = RandomXEngine::new();
-    let chain = match ChainState::open_with_config(
-        params,
-        &data_dir,
-        ChainConfig {
-            prune_keep_blocks,
-            txindex: false,
-        },
-        &mut pow,
-    ) {
-        Ok(c) => c,
-        Err(e) => {
-            let msg = format!("failed to open chain state in {}: {e}", data_dir.display());
+    let mut chain_opt = None;
+    let mut open_err: Option<String> = None;
+    for attempt in 0..12 {
+        match ChainState::open_with_config(
+            params,
+            &data_dir,
+            ChainConfig {
+                prune_keep_blocks,
+                txindex: false,
+            },
+            &mut pow,
+        ) {
+            Ok(c) => {
+                chain_opt = Some(c);
+                break;
+            }
+            Err(e) => {
+                let err_str = e.to_string();
+                let lower = err_str.to_ascii_lowercase();
+                if attempt < 11 && (lower.contains("already open") || lower.contains("lock")) {
+                    thread::sleep(Duration::from_millis(300));
+                    continue;
+                }
+                open_err = Some(format!(
+                    "failed to open chain state in {}: {err_str}",
+                    data_dir.display()
+                ));
+                break;
+            }
+        }
+    }
+    let chain = match chain_opt {
+        Some(c) => c,
+        None => {
+            let msg = open_err.unwrap_or_else(|| "failed to open chain state".to_string());
             slot.last_error = Some(msg.clone());
             return Err(msg);
         }
@@ -156,6 +179,21 @@ fn start_node_impl(
 
     let (bound_rpc, cookie) = match start_rpc_with_addr(ctx.clone(), &rpc_bind, &data_dir) {
         Ok(res) => res,
+        Err(e) if rpc_port != 0 => match start_rpc_with_addr(ctx.clone(), "127.0.0.1:0", &data_dir) {
+            Ok(res) => res,
+            Err(e2) => {
+                ctx.shutdown();
+                let weak = Arc::downgrade(&ctx);
+                drop(ctx);
+                let deadline = Instant::now() + Duration::from_millis(2_000);
+                while weak.strong_count() > 0 && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(20));
+                }
+                let msg = format!("failed to start RPC server on {rpc_bind} ({e}) or :0 ({e2})");
+                slot.last_error = Some(msg.clone());
+                return Err(msg);
+            }
+        },
         Err(e) => {
             ctx.shutdown();
             let weak = Arc::downgrade(&ctx);

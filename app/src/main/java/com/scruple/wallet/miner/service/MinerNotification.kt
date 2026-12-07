@@ -68,6 +68,10 @@ object MinerNotification {
     ): Notification {
         ensureChannel(context)
 
+        val isConnectingPool = telemetry.status == MinerStatus.INITIALIZING_RANDOMX &&
+            telemetry.targetMode == MinerTargetMode.POOL &&
+            telemetry.connectingPool
+
         val title = when (telemetry.status) {
             MinerStatus.MINING -> {
                 val prefix = if (telemetry.targetMode == MinerTargetMode.POOL) {
@@ -81,7 +85,11 @@ object MinerNotification {
                     prefix
                 }
             }
-            MinerStatus.INITIALIZING_RANDOMX -> "Initializing RandomX..."
+            MinerStatus.INITIALIZING_RANDOMX -> if (isConnectingPool) {
+                "Connecting to Pool..."
+            } else {
+                "Initializing RandomX..."
+            }
             MinerStatus.PAUSED -> "Scruple Miner Paused"
             MinerStatus.PAUSED_THERMAL -> "Miner Paused · Thermal Limit"
             MinerStatus.PAUSED_BATTERY -> "Miner Paused · Waiting for Charger"
@@ -90,6 +98,11 @@ object MinerNotification {
         }
 
         val modeLabel = if (telemetry.fullMemoryActive) "Full 2 GB" else "Light 256 MB"
+        val prepModeLabel = if (telemetry.fullMemoryActive || telemetry.fullMemoryRequested) {
+            "Full 2 GB"
+        } else {
+            "Light 256 MB"
+        }
         val blocksLabel = "${telemetry.blocksAccepted} block${if (telemetry.blocksAccepted == 1L) "" else "s"}"
         val poolSharesLabel = "${telemetry.poolAcceptedShares} share${if (telemetry.poolAcceptedShares == 1uL) "" else "s"}"
         val contentText = when (telemetry.status) {
@@ -101,7 +114,12 @@ object MinerNotification {
                 }
             }
             MinerStatus.INITIALIZING_RANDOMX -> {
-                "Preparing RandomX memory ($modeLabel)..."
+                if (isConnectingPool) {
+                    val target = telemetry.poolName.ifBlank { telemetry.poolUrl.ifBlank { "pool" } }
+                    "Connecting to $target ($prepModeLabel)..."
+                } else {
+                    "Preparing RandomX memory ($prepModeLabel)..."
+                }
             }
             MinerStatus.PAUSED -> {
                 "Paused · $blocksLabel found this session"

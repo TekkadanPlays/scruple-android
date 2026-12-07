@@ -116,6 +116,7 @@ class MinerController(
                     currentTargetBitsHex = "0x00000000",
                     currentDifficultyWork = "0",
                     activePayoutAddress = null,
+                    fullMemoryRequested = normalizedConfig.fullMemory,
                     fullMemoryActive = false,
                     jitActive = false,
                     activeThreads = 0,
@@ -153,7 +154,7 @@ class MinerController(
      * Start an open `scruple-pool-v1` WebSocket pool mining session against any compatible pool.
      * Does not require an active local or remote RPC node.
      */
-    fun startPool(poolConfig: PoolMiningConfig, agent: String = "scruple-android/0.0.4.1") {
+    fun startPool(poolConfig: PoolMiningConfig, agent: String = "scruple-android/0.0.4.2") {
         val validUrl = PoolProtocol.validatePoolUrl(poolConfig.poolUrl).getOrThrow()
         val normalizedThreads = poolConfig.threads.coerceIn(1, MinerConfig.maxThreads())
         val normalizedPoolConfig = poolConfig.copy(
@@ -194,6 +195,7 @@ class MinerController(
                     currentTargetBitsHex = "0x00000000",
                     currentDifficultyWork = "0",
                     activePayoutAddress = payout,
+                    fullMemoryRequested = normalizedPoolConfig.fullMemory,
                     fullMemoryActive = false,
                     jitActive = false,
                     activeThreads = 0,
@@ -202,6 +204,7 @@ class MinerController(
                     batteryTempC = latestBatteryTempC,
                     thermalStatus = latestThermalStatus,
                     poolConnected = false,
+                    connectingPool = true,
                     poolName = normalizedPoolConfig.poolName,
                     poolUrl = validUrl,
                     lastError = null,
@@ -521,18 +524,31 @@ class MinerController(
 
                     val modeDesc = if (hasher.isFullMemory) "Full 2 GB" else "Light 256 MB"
                     val jitDesc = if (hasher.isJitActive) "JIT active" else "Interpreted (W^X fallback)"
+                    val fallbackWarn = if (config.fullMemory && !hasher.isFullMemory) {
+                        MinerLogEntry(
+                            clockMs(),
+                            MinerLogLevel.WARNING,
+                            "Full 2 GB dataset allocation unavailable under current free RAM; fell back to Light 256 MB.",
+                        )
+                    } else {
+                        null
+                    }
                     _telemetry.update { cur ->
+                        var nextLogs = appendLogToList(
+                            cur.logs,
+                            MinerLogEntry(
+                                clockMs(),
+                                MinerLogLevel.INFO,
+                                "RandomX ready: $modeDesc · $jitDesc.",
+                            ),
+                        )
+                        if (fallbackWarn != null) {
+                            nextLogs = appendLogToList(nextLogs, fallbackWarn)
+                        }
                         cur.copy(
                             fullMemoryActive = hasher.isFullMemory,
                             jitActive = hasher.isJitActive,
-                            logs = appendLogToList(
-                                cur.logs,
-                                MinerLogEntry(
-                                    clockMs(),
-                                    MinerLogLevel.INFO,
-                                    "RandomX ready: $modeDesc · $jitDesc.",
-                                ),
-                            ),
+                            logs = nextLogs,
                         )
                     }
                 }
@@ -870,6 +886,7 @@ class MinerController(
                         cur.copy(
                             status = pauseStatus,
                             poolConnected = false,
+                            connectingPool = false,
                             liveHashrateHps = 0.0,
                             activeThreads = 0,
                             uptimeMillis = (clockMs() - sessionStartMs).coerceAtLeast(0L),
@@ -877,6 +894,12 @@ class MinerController(
                     }
                     stateSignal.first { stopFlag.get() || !isAnyPauseActive() }
                     if (stopFlag.get()) break
+                    _telemetry.update { cur ->
+                        cur.copy(
+                            status = MinerStatus.INITIALIZING_RANDOMX,
+                            connectingPool = true,
+                        )
+                    }
                     reconnectBackoffMs = PoolProtocol.BASE_RECONNECT_DELAY_MS
                     continue
                 }
@@ -961,6 +984,7 @@ class MinerController(
                                         _telemetry.update { cur ->
                                             cur.copy(
                                                 poolConnected = true,
+                                                connectingPool = false,
                                                 poolName = parsed.poolName.ifBlank { poolConfig.poolName },
                                                 poolNetwork = parsed.network,
                                                 poolFeeBps = parsed.feeBps,
@@ -1067,16 +1091,47 @@ class MinerController(
                                             _telemetry.update { cur ->
                                                 cur.copy(
                                                     status = MinerStatus.INITIALIZING_RANDOMX,
+                                                    connectingPool = false,
                                                     liveHashrateHps = 0.0,
                                                     activeThreads = 0,
+                                                    logs = appendLogToList(
+                                                        cur.logs,
+                                                        MinerLogEntry(
+                                                            clockMs(),
+                                                            MinerLogLevel.INFO,
+                                                            "Initializing RandomX (${if (config.fullMemory) "Full 2 GB" else "Light 256 MB"}) " +
+                                                                "for seed ${parsed.seedHash.take(12)}...",
+                                                        ),
+                                                    ),
                                                 )
                                             }
                                             hasher.initForSeed(seedHash, config.fullMemory)
-                                            appendLog(
-                                                MinerLogLevel.INFO,
-                                                "RandomX ready: ${if (hasher.isFullMemory) "Full 2 GB" else "Light 256 MB"} · " +
-                                                    "${if (hasher.isJitActive) "JIT active" else "Interpreted"}.",
-                                            )
+                                            _telemetry.update { cur ->
+                                                var nextLogs = appendLogToList(
+                                                    cur.logs,
+                                                    MinerLogEntry(
+                                                        clockMs(),
+                                                        MinerLogLevel.INFO,
+                                                        "RandomX ready: ${if (hasher.isFullMemory) "Full 2 GB" else "Light 256 MB"} · " +
+                                                            "${if (hasher.isJitActive) "JIT active" else "Interpreted"}.",
+                                                    ),
+                                                )
+                                                if (config.fullMemory && !hasher.isFullMemory) {
+                                                    nextLogs = appendLogToList(
+                                                        nextLogs,
+                                                        MinerLogEntry(
+                                                            clockMs(),
+                                                            MinerLogLevel.WARNING,
+                                                            "Full 2 GB dataset allocation unavailable under current free RAM; fell back to Light 256 MB.",
+                                                        ),
+                                                    )
+                                                }
+                                                cur.copy(
+                                                    fullMemoryActive = hasher.isFullMemory,
+                                                    jitActive = hasher.isJitActive,
+                                                    logs = nextLogs,
+                                                )
+                                            }
                                         }
 
                                         if (stopFlag.get() || isAnyPauseActive()) break
@@ -1185,7 +1240,14 @@ class MinerController(
                     runCatching { ws.close(1000, "Session cycle") }
                     cancelPoolJobWorkers()
                     activeRoundCancel.set(null)
-                    _telemetry.update { cur -> cur.copy(poolConnected = false, liveHashrateHps = 0.0, activeThreads = 0) }
+                    _telemetry.update { cur ->
+                        cur.copy(
+                            poolConnected = false,
+                            connectingPool = !stopFlag.get() && !isAnyPauseActive() && !fatalStop,
+                            liveHashrateHps = 0.0,
+                            activeThreads = 0,
+                        )
+                    }
                 }
 
                 if (fatalStop || stopFlag.get()) break
@@ -1223,6 +1285,7 @@ class MinerController(
                     cur.copy(
                         status = finalStatus,
                         poolConnected = false,
+                        connectingPool = false,
                         liveHashrateHps = 0.0,
                         totalHashes = sessionHashes.get(),
                         bestDifficultyRoll = bestDiffBits.get().toULong(),

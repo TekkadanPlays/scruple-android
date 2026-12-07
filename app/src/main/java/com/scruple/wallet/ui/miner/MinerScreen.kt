@@ -278,6 +278,14 @@ private fun MinerHeroCard(
 
         // Peak H/s & thread subtitle
         val subtitle = when {
+            state.status == MinerStatus.INITIALIZING_RANDOMX -> {
+                state.logs.lastOrNull()?.message
+                    ?: if (state.fullMemoryRequested) {
+                        "Preparing RandomX memory (Full 2 GB)..."
+                    } else {
+                        "Preparing RandomX memory (Light 256 MB)..."
+                    }
+            }
             state.isRunningOrPaused -> {
                 val activeCount = if (state.status == MinerStatus.MINING) state.activeThreads else 0
                 val modePrefix = if (state.targetMode == MinerTargetMode.POOL) {

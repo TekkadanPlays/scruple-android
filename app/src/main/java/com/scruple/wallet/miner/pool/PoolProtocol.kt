@@ -14,6 +14,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.net.URI
+import kotlin.math.roundToLong
 
 /**
  * Wire protocol (`scruple-pool-v1`) shared between `scruple` desktop, `scruple-pool`,
@@ -111,25 +112,25 @@ object PoolProtocol {
     fun encodeClientMsg(msg: ClientMsg): String {
         val obj: JsonObject = when (msg) {
             is ClientMsg.Hello -> buildJsonObject {
-                put("op", JsonPrimitive("hello"))
+                put("type", JsonPrimitive("hello"))
                 put("protocol", JsonPrimitive(msg.protocol))
                 put("address", JsonPrimitive(msg.address))
                 put("worker", JsonPrimitive(msg.worker))
                 put("agent", JsonPrimitive(msg.agent))
-                put("reported_hps", JsonPrimitive(sanitizeHps(msg.reportedHps)))
+                put("reported_hps", JsonUnquotedLiteral(sanitizeHpsU64(msg.reportedHps).toString()))
             }
             is ClientMsg.Submit -> buildJsonObject {
-                put("op", JsonPrimitive("submit"))
+                put("type", JsonPrimitive("submit"))
                 put("req_id", JsonUnquotedLiteral(msg.reqId.toString()))
                 put("job_id", JsonPrimitive(msg.jobId))
                 put("nonce", JsonUnquotedLiteral(msg.nonce.toString()))
                 put("hash_hex", JsonPrimitive(msg.hashHex))
-                put("reported_hps", JsonPrimitive(sanitizeHps(msg.reportedHps)))
+                put("reported_hps", JsonUnquotedLiteral(sanitizeHpsU64(msg.reportedHps).toString()))
             }
             is ClientMsg.Ping -> buildJsonObject {
-                put("op", JsonPrimitive("ping"))
+                put("type", JsonPrimitive("ping"))
                 put("ts", JsonUnquotedLiteral(msg.ts.toString()))
-                put("reported_hps", JsonPrimitive(sanitizeHps(msg.reportedHps)))
+                put("reported_hps", JsonUnquotedLiteral(sanitizeHpsU64(msg.reportedHps).toString()))
             }
         }
         return obj.toString()
@@ -137,8 +138,8 @@ object PoolProtocol {
 
     fun decodeServerMsg(raw: String): Result<ServerMsg> = runCatching {
         val obj = json.parseToJsonElement(raw).jsonObject
-        val op = obj.reqString("op").lowercase()
-        when (op) {
+        val msgType = (obj.optString("type") ?: obj.reqString("op")).lowercase()
+        when (msgType) {
             "welcome" -> ServerMsg.Welcome(
                 protocol = obj.optString("protocol") ?: PROTOCOL_VERSION,
                 poolName = obj.optString("pool_name") ?: "Scruple Pool",
@@ -182,7 +183,7 @@ object PoolProtocol {
                 code = obj.optString("code") ?: "error",
                 message = obj.optString("message") ?: "Unknown pool error",
             )
-            else -> throw IllegalArgumentException("Unknown pool message op: $op")
+            else -> throw IllegalArgumentException("Unknown pool message type: $msgType")
         }
     }
 
@@ -203,8 +204,8 @@ object PoolProtocol {
         trimmed
     }
 
-    private fun sanitizeHps(hps: Double): Double =
-        if (hps.isFinite() && hps >= 0.0) hps else 0.0
+    private fun sanitizeHpsU64(hps: Double): ULong =
+        if (hps.isFinite() && hps >= 0.0) hps.roundToLong().coerceAtLeast(0L).toULong() else 0uL
 
     private fun JsonObject.optElement(key: String): JsonElement? =
         this[key]?.takeUnless { it is JsonPrimitive && it.isString && it.content == "null" }

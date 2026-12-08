@@ -2096,8 +2096,7 @@ class MainViewModel(
             val existing = settingsState.value.savedPools.toMutableList()
             val idx = existing.indexOfFirst { it.id == poolId }
             if (idx >= 0) existing[idx] = entry else existing.add(entry)
-            container.settingsRepository.savePoolProfiles(existing, poolId)
-            container.settingsRepository.setPoolMiningSelected(true)
+            container.settingsRepository.savePoolProfiles(existing, poolId, poolMiningSelected = true)
             _poolEditor.value = PoolEditorUiState()
             _visualizerLocal.update { it.copy(poolRest = null, poolRestError = null) }
             refreshPoolVisualizerRest()
@@ -2196,7 +2195,8 @@ class MainViewModel(
     }
 
     private suspend fun refreshPoolVisualizerRest() {
-        val settings = settingsState.value
+        val settings = runCatching { container.settingsRepository.getSettings() }
+            .getOrElse { settingsState.value }
         val tel = container.minerRepository.telemetry.value
         val activePool = settings.savedPools.firstOrNull { it.id == settings.activePoolId }
             ?: settings.savedPools.firstOrNull()

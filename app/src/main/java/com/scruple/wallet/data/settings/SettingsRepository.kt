@@ -158,7 +158,11 @@ class SettingsRepository(
     // Pool Profiles & Mining Mode
     // -----------------------------------------------------------------------
 
-    suspend fun savePoolProfiles(pools: List<SavedPoolProfile>, activePoolId: String?) {
+    suspend fun savePoolProfiles(
+        pools: List<SavedPoolProfile>,
+        activePoolId: String?,
+        poolMiningSelected: Boolean? = null,
+    ) {
         val encoded = json.encodeToString(ListSerializer(SavedPoolProfile.serializer()), pools)
         dataStore.edit { prefs ->
             prefs[KEY_SAVED_POOLS_JSON] = encoded
@@ -166,6 +170,9 @@ class SettingsRepository(
                 prefs.remove(KEY_ACTIVE_POOL_ID)
             } else {
                 prefs[KEY_ACTIVE_POOL_ID] = activePoolId
+            }
+            if (poolMiningSelected != null) {
+                prefs[KEY_POOL_MINING_SELECTED] = poolMiningSelected
             }
         }
     }

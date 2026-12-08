@@ -766,7 +766,7 @@ class MainViewModelTest {
         val poolServer = MockWebServer()
         val addrHashHex = "33".repeat(32)
         val poolPayoutAddr = AddressCodec.formatBech32m(
-            Network.TESTNET,
+            Network.MAINNET,
             ScrupleConstants.ADDR_VERSION_SQISIGN_L1,
             HexCodec.decodeStrict(addrHashHex),
         )
@@ -778,7 +778,7 @@ class MainViewModelTest {
                         """
                         {
                           "pool_name": "Redacted Public Pool",
-                          "network": "testnet",
+                          "network": "mainnet",
                           "fee_bps": 100,
                           "coinbase_maturity": 24,
                           "min_payout_grains": 10000000,
@@ -810,7 +810,7 @@ class MainViewModelTest {
                           "active_workers": [
                             {
                               "worker_id": "w-mob",
-                              "address_short": "txsl1p...00000",
+                              "address_short": "xsl1p...00000",
                               "worker_name": "pixel-9",
                               "reported_hps": 185.0,
                               "share_difficulty": 256,
@@ -828,8 +828,7 @@ class MainViewModelTest {
         try {
             val (container, vm) = createContainer()
             container.initialize(seedDefaultNodeIfEmpty = false)
-            vm.walletActions.onSelectNetwork("TESTNET")
-            waitUntil { vm.minerUiState.value.networkLabel == "TESTNET" }
+            waitUntil { vm.minerUiState.value.networkLabel == "MAINNET" }
 
             val poolHttpUrl = poolServer.url("/ws").toString().replaceFirst("http://", "ws://")
             vm.minerActions.onOpenAddPool()

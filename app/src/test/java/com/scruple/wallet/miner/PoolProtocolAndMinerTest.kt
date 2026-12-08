@@ -249,6 +249,7 @@ class PoolProtocolAndMinerTest {
             assertEquals(MinerTargetMode.POOL, tel.targetMode)
             assertTrue(tel.poolConnected)
             assertEquals("Open Community Pool", tel.poolName)
+            assertEquals(10_000_000uL, tel.poolMinPayoutGrains)
             assertEquals(1uL, tel.poolAcceptedShares)
             assertEquals(50_000_000uL, tel.poolPendingGrains)
             assertTrue(tel.bestDifficultyRoll > 0uL)

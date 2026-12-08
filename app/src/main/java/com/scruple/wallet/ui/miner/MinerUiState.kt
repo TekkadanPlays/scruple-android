@@ -8,6 +8,7 @@ import com.scruple.wallet.miner.MinerStatus
 import com.scruple.wallet.miner.MinerTargetMode
 import com.scruple.wallet.miner.MinerTelemetry
 import com.scruple.wallet.miner.MiningMode
+import com.scruple.wallet.miner.pool.PoolRestOverview
 import com.scruple.wallet.miner.pow.MemoryGuard
 
 @Immutable
@@ -75,6 +76,7 @@ data class MinerUiState(
     val poolRejectedShares: ULong = 0uL,
     val poolPendingGrains: ULong = 0uL,
     val poolPaidGrains: ULong = 0uL,
+    val poolMinPayoutGrains: ULong = 0uL,
     val poolHashrateHps: Double = 0.0,
     val poolWorkers: Int = 0,
     val poolEditor: PoolEditorUiState = PoolEditorUiState(),
@@ -107,6 +109,7 @@ data class MinerUiState(
             savedPools: List<SavedPoolProfile> = emptyList(),
             activePoolId: String? = null,
             poolEditor: PoolEditorUiState = PoolEditorUiState(),
+            poolRest: PoolRestOverview? = null,
         ): MinerUiState {
             val effectiveTargetMode = if (telemetry.status.isRunningOrPaused) {
                 telemetry.targetMode
@@ -130,6 +133,31 @@ data class MinerUiState(
                 null
             } else {
                 telemetry.activePayoutAddress?.hdIndex ?: fallbackPayoutIndex
+            }
+            val restAcct = poolRest?.minerAccount
+            val mergedPoolName = telemetry.poolName
+                .ifBlank { poolRest?.poolName.orEmpty() }
+                .ifBlank { activePool?.name.orEmpty() }
+            val mergedFeeBps = if (telemetry.poolFeeBps > 0) telemetry.poolFeeBps else (poolRest?.feeBps ?: 0)
+            val mergedAcceptedShares = telemetry.poolAcceptedShares.takeIf { it > 0uL }
+                ?: (restAcct?.acceptedShares?.takeIf { it > 0L }?.toULong() ?: 0uL)
+            val mergedRejectedShares = telemetry.poolRejectedShares.takeIf { it > 0uL }
+                ?: (restAcct?.rejectedShares?.takeIf { it > 0L }?.toULong() ?: 0uL)
+            val mergedPendingGrains = telemetry.poolPendingGrains.takeIf { it > 0uL }
+                ?: (restAcct?.pendingGrains?.takeIf { it > 0L }?.toULong() ?: 0uL)
+            val mergedPaidGrains = telemetry.poolPaidGrains.takeIf { it > 0uL }
+                ?: (restAcct?.paidGrains?.takeIf { it > 0L }?.toULong() ?: 0uL)
+            val mergedMinPayoutGrains = telemetry.poolMinPayoutGrains.takeIf { it > 0uL }
+                ?: (poolRest?.minPayoutGrains?.takeIf { it > 0L }?.toULong() ?: 0uL)
+            val mergedPoolHashrateHps = if (telemetry.poolConnected && telemetry.poolHashrateHps > 0.0) {
+                telemetry.poolHashrateHps
+            } else {
+                poolRest?.poolHashrateHps ?: telemetry.poolHashrateHps
+            }
+            val mergedPoolWorkers = if (telemetry.poolConnected && telemetry.poolWorkers > 0) {
+                telemetry.poolWorkers
+            } else {
+                poolRest?.activeWorkers ?: telemetry.poolWorkers
             }
             return MinerUiState(
                 status = telemetry.status,
@@ -170,18 +198,19 @@ data class MinerUiState(
                 savedPools = savedPools,
                 activePoolId = activePool?.id,
                 poolConnected = telemetry.poolConnected,
-                poolName = telemetry.poolName,
+                poolName = mergedPoolName,
                 poolUrl = telemetry.poolUrl,
                 poolNetwork = telemetry.poolNetwork,
-                poolFeeBps = telemetry.poolFeeBps,
+                poolFeeBps = mergedFeeBps,
                 poolWorkerId = telemetry.poolWorkerId,
                 poolShareDifficulty = telemetry.poolShareDifficulty,
-                poolAcceptedShares = telemetry.poolAcceptedShares,
-                poolRejectedShares = telemetry.poolRejectedShares,
-                poolPendingGrains = telemetry.poolPendingGrains,
-                poolPaidGrains = telemetry.poolPaidGrains,
-                poolHashrateHps = telemetry.poolHashrateHps,
-                poolWorkers = telemetry.poolWorkers,
+                poolAcceptedShares = mergedAcceptedShares,
+                poolRejectedShares = mergedRejectedShares,
+                poolPendingGrains = mergedPendingGrains,
+                poolPaidGrains = mergedPaidGrains,
+                poolMinPayoutGrains = mergedMinPayoutGrains,
+                poolHashrateHps = mergedPoolHashrateHps,
+                poolWorkers = mergedPoolWorkers,
                 poolEditor = poolEditor,
                 logs = telemetry.logs,
             )

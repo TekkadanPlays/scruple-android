@@ -242,8 +242,12 @@ class MainViewModel(
         settingsState,
         container.walletRepository.state,
         container.nodeManager.state,
-        combine(_fallbackPayout, _poolEditor) { payout, editor -> payout to editor },
-    ) { telemetry, appSettings, walletState, nodeState, (fallbackPayout, poolEditor) ->
+        combine(
+            _fallbackPayout,
+            _poolEditor,
+            _visualizerLocal.map { it.poolRest }.distinctUntilChanged(),
+        ) { payout, editor, poolRest -> Triple(payout, editor, poolRest) },
+    ) { telemetry, appSettings, walletState, nodeState, (fallbackPayout, poolEditor, poolRest) ->
         buildMinerUiState(
             telemetry = telemetry,
             appSettings = appSettings,
@@ -251,6 +255,7 @@ class MainViewModel(
             nodeState = nodeState,
             fallbackPayout = fallbackPayout,
             poolEditor = poolEditor,
+            poolRest = poolRest,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -357,10 +362,15 @@ class MainViewModel(
             }
         }
 
-        // Poll Pool REST telemetry every 6s strictly while Visualizer tab is open and a pool is configured.
+        // Poll Pool REST telemetry every 6s while Visualizer tab or Mine Pool tab is active.
         viewModelScope.launch(ioDispatcher) {
             while (true) {
-                if (_selectedDestination.value == ScrupleDestination.VISUALIZER) {
+                val dest = _selectedDestination.value
+                val shouldPollPool = dest == ScrupleDestination.VISUALIZER ||
+                    (dest == ScrupleDestination.MINER &&
+                        (settingsState.value.poolMiningSelected ||
+                            container.minerRepository.telemetry.value.targetMode == MinerTargetMode.POOL))
+                if (shouldPollPool) {
                     refreshPoolVisualizerRest()
                 }
                 kotlinx.coroutines.delay(6_000L)
@@ -370,6 +380,13 @@ class MainViewModel(
 
     fun selectDestination(destination: ScrupleDestination) {
         _selectedDestination.value = destination
+        val shouldRefreshPool = destination == ScrupleDestination.VISUALIZER ||
+            (destination == ScrupleDestination.MINER &&
+                (settingsState.value.poolMiningSelected ||
+                    container.minerRepository.telemetry.value.targetMode == MinerTargetMode.POOL))
+        if (shouldRefreshPool) {
+            viewModelScope.launch(ioDispatcher) { refreshPoolVisualizerRest() }
+        }
     }
 
     fun onQrScannerDismissed() {
@@ -1639,6 +1656,9 @@ class MainViewModel(
         onSelectTargetMode = { mode ->
             viewModelScope.launch(ioDispatcher) {
                 container.settingsRepository.setPoolMiningSelected(mode == MinerTargetMode.POOL)
+                if (mode == MinerTargetMode.POOL) {
+                    refreshPoolVisualizerRest()
+                }
             }
         },
         onStartContinuous = { startSoloMining(MiningMode.CONTINUOUS) },
@@ -1702,6 +1722,8 @@ class MainViewModel(
         onSelectPool = { poolId ->
             viewModelScope.launch(ioDispatcher) {
                 container.settingsRepository.setActivePoolId(poolId)
+                _visualizerLocal.update { it.copy(poolRest = null, poolRestError = null) }
+                refreshPoolVisualizerRest()
             }
         },
         onOpenAddPool = {
@@ -2077,6 +2099,8 @@ class MainViewModel(
             container.settingsRepository.savePoolProfiles(existing, poolId)
             container.settingsRepository.setPoolMiningSelected(true)
             _poolEditor.value = PoolEditorUiState()
+            _visualizerLocal.update { it.copy(poolRest = null, poolRestError = null) }
+            refreshPoolVisualizerRest()
             postToast("Saved pool '${entry.name}'")
         }
     }
@@ -2676,6 +2700,7 @@ class MainViewModel(
         nodeState: NodeConnectionState,
         fallbackPayout: PayoutAddress?,
         poolEditor: PoolEditorUiState,
+        poolRest: com.scruple.wallet.miner.pool.PoolRestOverview? = null,
     ): MinerUiState {
         val config = appSettings.minerPreferences.toMinerConfig(telemetry.mode)
         val walletActionLabel = if (walletState.wallets.isEmpty()) {
@@ -2697,6 +2722,7 @@ class MainViewModel(
             savedPools = appSettings.savedPools,
             activePoolId = appSettings.activePoolId,
             poolEditor = poolEditor,
+            poolRest = poolRest,
         )
     }
 
@@ -2871,14 +2897,15 @@ class MainViewModel(
             poolBlocksFound = rest?.blocksFound ?: telemetry.blocksFound.toInt(),
             poolBlocksConfirmed = rest?.blocksConfirmed ?: 0,
             poolRoundShares = rest?.roundShares ?: 0L,
-            poolMinPayoutGrains = rest?.minPayoutGrains ?: 0L,
+            poolMinPayoutGrains = telemetry.poolMinPayoutGrains.takeIf { it > 0uL }?.toLong()
+                ?: (rest?.minPayoutGrains ?: 0L),
             poolTotalPaidGrains = rest?.totalPaidGrains ?: 0L,
             poolPendingGrains = poolPendingGrains,
             poolPaidGrains = poolPaidGrains,
             poolAcceptedShares = poolAcceptedShares,
             poolRejectedShares = poolRejectedShares,
             poolExpectedTimeToBlockSecs = poolExpectedTimeToBlock,
-            poolWorkers = rest?.activeWorkerList.orEmpty().map { w ->
+            poolWorkers = (rest?.minerWorkers?.ifEmpty { rest.activeWorkerList }).orEmpty().map { w ->
                 PoolWorkerUi(
                     workerName = w.workerName,
                     addressShort = w.addressShort,

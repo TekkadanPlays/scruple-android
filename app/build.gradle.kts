@@ -23,8 +23,8 @@ android {
         applicationId = "com.scruple.wallet"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.0.4.3"
+        versionCode = 5
+        versionName = "0.0.4.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

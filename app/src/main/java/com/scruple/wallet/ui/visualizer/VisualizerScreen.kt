@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.scruple.wallet.miner.pow.PowTarget
+import com.scruple.wallet.ui.components.PoolPayoutRequirementBanner
 import com.scruple.wallet.ui.components.ScrupleCard
 import com.scruple.wallet.ui.components.SectionHeader
 import com.scruple.wallet.ui.components.SegmentedTabs
@@ -568,6 +569,16 @@ private fun PoolWorkersCard(state: VisualizerUiState) {
                 value = "${state.poolAcceptedShares} / ${state.poolRejectedShares}",
                 subValue = "Round ${state.poolRoundShares}",
                 modifier = Modifier.weight(1f),
+            )
+        }
+
+        if (state.poolMinPayoutGrains > 0L) {
+            Spacer(modifier = Modifier.height(ScrupleSpacing.sm))
+            HorizontalDivider(color = semantic.hairline)
+            Spacer(modifier = Modifier.height(ScrupleSpacing.sm))
+            PoolPayoutRequirementBanner(
+                pendingGrains = state.poolPendingGrains,
+                minPayoutGrains = state.poolMinPayoutGrains,
             )
         }
 

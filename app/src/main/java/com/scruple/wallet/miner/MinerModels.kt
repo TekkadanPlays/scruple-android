@@ -176,6 +176,7 @@ data class MinerTelemetry(
     val poolRejectedShares: ULong = 0uL,
     val poolPendingGrains: ULong = 0uL,
     val poolPaidGrains: ULong = 0uL,
+    val poolMinPayoutGrains: ULong = 0uL,
     val poolHashrateHps: Double = 0.0,
     val poolWorkers: Int = 0,
     val lastError: String? = null,

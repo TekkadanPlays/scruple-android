@@ -988,6 +988,7 @@ class MinerController(
                                                 poolName = parsed.poolName.ifBlank { poolConfig.poolName },
                                                 poolNetwork = parsed.network,
                                                 poolFeeBps = parsed.feeBps,
+                                                poolMinPayoutGrains = parsed.minPayoutGrains,
                                                 poolWorkerId = parsed.workerId,
                                                 poolShareDifficulty = parsed.shareDifficulty,
                                                 logs = appendLogToList(

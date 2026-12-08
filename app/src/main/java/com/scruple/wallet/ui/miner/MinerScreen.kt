@@ -64,6 +64,7 @@ import com.scruple.wallet.miner.MinerTargetMode
 import com.scruple.wallet.miner.MiningMode
 import com.scruple.wallet.miner.pow.PowTarget
 import com.scruple.wallet.ui.components.MonoAddressRow
+import com.scruple.wallet.ui.components.PoolPayoutRequirementBanner
 import com.scruple.wallet.ui.components.ScrupleCard
 import com.scruple.wallet.ui.components.SectionHeader
 import com.scruple.wallet.ui.components.SegmentedTabs
@@ -763,6 +764,16 @@ private fun PoolStatsGridCard(state: MinerUiState) {
                 value = if (state.poolHashrateHps > 0.0) formatHeroHashrate(state.poolHashrateHps) else "—",
                 subValue = if (state.poolWorkers > 0) "${state.poolWorkers} workers" else null,
                 modifier = Modifier.weight(1f),
+            )
+        }
+
+        if (state.poolMinPayoutGrains > 0uL) {
+            Spacer(modifier = Modifier.height(ScrupleSpacing.sm))
+            HorizontalDivider(color = semantic.hairline)
+            Spacer(modifier = Modifier.height(ScrupleSpacing.sm))
+            PoolPayoutRequirementBanner(
+                pendingGrains = state.poolPendingGrains.coerceAtMost(Long.MAX_VALUE.toULong()).toLong(),
+                minPayoutGrains = state.poolMinPayoutGrains.coerceAtMost(Long.MAX_VALUE.toULong()).toLong(),
             )
         }
 

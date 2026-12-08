@@ -761,6 +761,99 @@ class MainViewModelTest {
         assertEquals("Offline", vm.visualizerUiState.value.dataSourceLabel)
     }
 
+    @Test
+    fun poolRestTelemetryPopulatesMinPayoutAndMinerWorkersWhenPublicListRedacted() = runBlocking {
+        val poolServer = MockWebServer()
+        val addrHashHex = "33".repeat(32)
+        val poolPayoutAddr = AddressCodec.formatBech32m(
+            Network.TESTNET,
+            ScrupleConstants.ADDR_VERSION_SQISIGN_L1,
+            HexCodec.decodeStrict(addrHashHex),
+        )
+        poolServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/api/v1/stats") -> MockResponse().setResponseCode(200).setBody(
+                        """
+                        {
+                          "pool_name": "Redacted Public Pool",
+                          "network": "testnet",
+                          "fee_bps": 100,
+                          "coinbase_maturity": 24,
+                          "min_payout_grains": 10000000,
+                          "height": 42,
+                          "active_workers": 3,
+                          "unique_miners_connected": 2,
+                          "pool_hashrate_hps": 2400.0,
+                          "round_shares": 12,
+                          "blocks_found": 1,
+                          "blocks_confirmed": 1,
+                          "total_paid_grains": 99000000,
+                          "active_worker_list": []
+                        }
+                        """.trimIndent(),
+                    )
+                    path.startsWith("/api/v1/miner/") -> MockResponse().setResponseCode(200).setBody(
+                        """
+                        {
+                          "found": true,
+                          "account": {
+                            "address": "$poolPayoutAddr",
+                            "pending_grains": 3400000,
+                            "paid_grains": 0,
+                            "accepted_shares": 7,
+                            "rejected_shares": 0,
+                            "best_difficulty": 512,
+                            "blocks_found": 0
+                          },
+                          "active_workers": [
+                            {
+                              "worker_id": "w-mob",
+                              "address_short": "txsl1p...00000",
+                              "worker_name": "pixel-9",
+                              "reported_hps": 185.0,
+                              "share_difficulty": 256,
+                              "best_difficulty": 512
+                            }
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        poolServer.start()
+        try {
+            val (container, vm) = createContainer()
+            container.initialize(seedDefaultNodeIfEmpty = false)
+            vm.walletActions.onSelectNetwork("TESTNET")
+            waitUntil { vm.minerUiState.value.networkLabel == "TESTNET" }
+
+            val poolHttpUrl = poolServer.url("/ws").toString().replaceFirst("http://", "ws://")
+            vm.minerActions.onOpenAddPool()
+            waitUntil { vm.minerUiState.value.poolEditor.isVisible }
+            vm.minerActions.onPoolEditorNameChanged("Redacted Public Pool")
+            vm.minerActions.onPoolEditorUrlChanged(poolHttpUrl)
+            vm.minerActions.onPoolEditorWorkerChanged("pixel-9")
+            vm.minerActions.onPoolEditorCustomAddressChanged(poolPayoutAddr)
+            vm.minerActions.onSavePoolEditor()
+
+            waitUntil {
+                vm.minerUiState.value.poolMinPayoutGrains == 10_000_000uL &&
+                    vm.minerUiState.value.poolPendingGrains == 3_400_000uL &&
+                    vm.visualizerUiState.value.poolWorkers.any { it.workerName == "pixel-9" }
+            }
+            assertEquals(10_000_000L, vm.visualizerUiState.value.poolMinPayoutGrains)
+            assertEquals(3_400_000L, vm.visualizerUiState.value.poolPendingGrains)
+            assertEquals(1, vm.visualizerUiState.value.poolWorkers.size)
+            assertEquals("pixel-9", vm.visualizerUiState.value.poolWorkers.first().workerName)
+        } finally {
+            runCatching { poolServer.shutdown() }
+        }
+    }
+
     private fun okJson(resultJson: String): MockResponse =
         MockResponse()
             .setResponseCode(200)

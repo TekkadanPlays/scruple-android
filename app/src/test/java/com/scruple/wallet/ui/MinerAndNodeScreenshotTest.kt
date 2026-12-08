@@ -384,8 +384,9 @@ class MinerAndNodeScreenshotTest {
             poolShareDifficulty = 16uL,
             poolAcceptedShares = 42uL,
             poolRejectedShares = 1uL,
-            poolPendingGrains = 85_000_000uL,
+            poolPendingGrains = 3_400_000uL,
             poolPaidGrains = 100_000_000uL,
+            poolMinPayoutGrains = 10_000_000uL,
             poolHashrateHps = 1_420.5,
             poolWorkers = 9,
             bestDifficultyRoll = 2_450uL,
@@ -401,6 +402,8 @@ class MinerAndNodeScreenshotTest {
         composeRule.onNodeWithText("Pool Mining").assertIsDisplayed()
         composeRule.onNodeWithText("MINING · POOL").assertIsDisplayed()
         composeRule.onNodeWithText("Community Pool").assertIsDisplayed()
+        composeRule.onNodeWithText("MIN PAYOUT THRESHOLD").assertIsDisplayed()
+        composeRule.onNodeWithText("0.066 XSL more needed", substring = true).assertIsDisplayed()
 
         val png = ComposeScreenshotCapture.capture(composeRule, "miner_pool_dark.png")
         assertTrue(png.exists() && png.length() > 1_000L)

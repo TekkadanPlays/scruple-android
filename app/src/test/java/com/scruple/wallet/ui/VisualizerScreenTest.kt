@@ -116,6 +116,7 @@ class VisualizerScreenTest {
             poolActiveWorkers = 2,
             poolUniqueMiners = 2,
             poolBlocksFound = 3,
+            poolMinPayoutGrains = 10_000_000L,
             poolPendingGrains = 2_500_000L,
             poolPaidGrains = 99_000_000L,
             poolAcceptedShares = 42L,
@@ -148,6 +149,8 @@ class VisualizerScreenTest {
 
         composeRule.onNodeWithText("Visualizer").assertIsDisplayed()
         composeRule.onNodeWithText("POOL WORKERS & PAYOUT TELEMETRY", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("MIN PAYOUT THRESHOLD").assertIsDisplayed()
+        composeRule.onNodeWithText("Below 0.1 XSL minimum payout", substring = true).assertIsDisplayed()
         val png = ComposeScreenshotCapture.capture(composeRule, "visualizer_pool_dark.png")
         assertTrue("visualizer_pool_dark.png must exist and be non-empty", png.exists() && png.length() > 1_000L)
     }
